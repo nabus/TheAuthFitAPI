@@ -1,0 +1,77 @@
+{
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.AspNetCore": "Warning"
+    }
+  },
+  "AllowedHosts": "*",
+
+  "PublicBaseUrl": "",
+
+  "ConnectionStrings": {
+    "Default": "Host=localhost;Port=5432;Database=theauthfit;Username=postgres;Password=YOUR_DB_PASSWORD"
+  },
+
+  "Jwt": {
+    "Issuer": "TheAuthFit",
+    "Audience": "TheAuthFitClients",
+    "CustomerSecret": "REPLACE_WITH_32+_CHAR_RANDOM_SECRET_FOR_CUSTOMERS",
+    "AdminSecret": "REPLACE_WITH_A_DIFFERENT_32+_CHAR_RANDOM_SECRET_FOR_ADMIN",
+    "CustomerTokenExpiryMinutes": 1440,
+    "AdminTokenExpiryMinutes": 120
+  },
+
+  "Otp": {
+    "LengthDigits": 6,
+    "ExpiryMinutes": 10,
+    "MaxAttempts": 5
+  },
+
+  "Email": {
+    "Provider": "SMTP",
+    "SmtpHost": "smtp.yourprovider.com",
+    "SmtpPort": 587,
+    "FromAddress": "orders@theauthfit.com",
+    "Username": "REPLACE_ME",
+    "Password": "REPLACE_ME"
+  },
+
+  "Sms": {
+    "Provider": "MSG91",
+    "AuthKey": "REPLACE_ME",
+    "LogOnly": false,
+    "Templates": {
+      "Otp": {
+        "FlowId": "REPLACE_ME",
+        "Variables": [ "var1" ]
+      },
+      "OrderConfirmation": {
+        "FlowId": "REPLACE_ME",
+        "Variables": [ "var1", "var2", "var3" ]
+      }
+    }
+  },
+
+  "Razorpay": {
+    "KeyId": "REPLACE_ME",
+    "KeySecret": "REPLACE_ME",
+    "WebhookSecret": "REPLACE_ME"
+  },
+
+  "Cors": {
+    "PublicOrigins": [ "http://localhost:4200" ],
+    "AdminOrigins": [ "http://localhost:4200" ]
+  },
+
+  "Referrals": {
+    "BankEncryptionKey": "REPLACE_WITH_32_RANDOM_BYTES_BASE64 (openssl rand -base64 32)",
+    "StorefrontBaseUrl": "https://localhost:4200"
+  },
+  "Shiprocket": {
+    "ApiEmail": "REPLACE_ME",
+    "ApiPassword": "REPLACE_ME",
+    "PickupLocation": "REPLACE_ME",
+    "WebhookToken": "REPLACE_WITH_RANDOM_TOKEN (openssl rand -hex 24)"
+  }
+}

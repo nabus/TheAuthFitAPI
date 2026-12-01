@@ -1,0 +1,9 @@
+﻿################################################################################
+# This .gitignore file was automatically created by Microsoft(R) Visual Studio.
+################################################################################
+
+/TheAuthFit.API/bin
+/TheAuthFit.API/obj
+/TheAuthFit.API/wwwroot/uploads
+/TheAuthFit.API/appsettings.json
+/.vs/*

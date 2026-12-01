@@ -1,0 +1,472 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using TheAuthFit.API.Data;
+using TheAuthFit.API.DTOs;
+using TheAuthFit.API.Models;
+using TheAuthFit.API.Services;
+
+namespace TheAuthFit.API.Controllers;
+
+/// <summary>
+/// Checkout requires a customer-scoped JWT (the Angular route guard sends the shopper to
+/// OTP login first if they're not authenticated, then returns them here). Creates the order
+/// in PENDING_PAYMENT, opens a Razorpay order, and the frontend launches Razorpay Checkout
+/// with the returned razorpayOrderId + keyId.
+/// </summary>
+[ApiController]
+[Route("api/orders")]
+[Authorize(Policy = "CustomerOnly")]
+public class OrdersController : ControllerBase
+{
+    private readonly ApplicationDbContext _db;
+    private readonly IPaymentService _payments;
+    private readonly INotificationService _notifications;
+
+    public OrdersController(ApplicationDbContext db, IPaymentService payments, INotificationService notifications)
+    {
+        _db = db; _payments = payments; _notifications = notifications;
+    }
+
+    private Guid CurrentUserId => Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+
+    private record Pricing(decimal Subtotal, decimal Discount, decimal Shipping, decimal Tax, decimal Total, Coupon? Coupon,
+        bool FirstOrderApplied = false);
+
+    // First-order offer: the FIRST10 coupon (a row in `coupons`, see 007_first10_coupon.sql) is applied automatically.
+    private const string FirstOrderCode = "FIRST10";
+
+    /// <summary>A customer is "first time" until one of their orders has been paid.</summary>
+    private Task<bool> IsFirstTimeBuyer(Guid userId) =>
+        _db.Orders.AllAsync(o => o.UserId != userId || o.PaymentStatus != "SUCCESS");
+
+    /// <summary>Single source of truth for order pricing, used by both the quote and checkout.</summary>
+    private async Task<(Pricing? pricing, string? error)> ComputePricing(Cart cart, string? couponCode, Guid userId)
+    {
+        var subtotal = cart.Items.Sum(i =>
+            (i.Variant!.PriceOverride ?? i.Variant.Product!.DiscountPrice ?? i.Variant.Product.BasePrice) * i.Quantity);
+
+        decimal discount = 0;
+        Coupon? coupon = null;
+        if (!string.IsNullOrWhiteSpace(couponCode))
+        {
+            var (valid, message, amount, matchedCoupon) = await EvaluateCoupon(couponCode, subtotal, userId);
+            if (!valid) return (null, message);
+            discount = amount;
+            coupon = matchedCoupon;
+        }
+
+        // FIRST10 is applied automatically for first-time buyers. It doesn't stack with another coupon:
+        // the shopper gets whichever saves more.
+        var firstOrderApplied = false;
+        if (await IsFirstTimeBuyer(userId))
+        {
+            var (ok, _, firstAmount, firstCoupon) = await EvaluateCoupon(FirstOrderCode, subtotal, userId);
+            if (ok && firstAmount > discount)
+            {
+                discount = Math.Round(firstAmount, 2);
+                coupon = firstCoupon;
+                firstOrderApplied = true;
+            }
+        }
+
+        var shippingFee = subtotal >= 999 ? 0 : 79;
+        var taxable = subtotal - discount;
+        var tax = Math.Round(taxable * 0.05m, 2); // simplified flat 5% GST; use per-item gst_percent for production
+        return (new Pricing(subtotal, discount, shippingFee, tax, taxable + tax + shippingFee, coupon,
+            firstOrderApplied), null);
+    }
+
+    private IQueryable<Cart> CartWithItems() => _db.Carts
+        .Include(c => c.Items).ThenInclude(i => i.Variant).ThenInclude(v => v!.Product)
+        .Include(c => c.Items).ThenInclude(i => i.Variant).ThenInclude(v => v!.SizeLookup)
+        .Include(c => c.Items).ThenInclude(i => i.Variant).ThenInclude(v => v!.ColorLookup);
+
+    /// <summary>Full price breakdown for the checkout page, so the Pay button shows the real total.</summary>
+    [HttpGet("quote/{sessionId}")]
+    public async Task<IActionResult> Quote(string sessionId, [FromQuery] string? coupon)
+    {
+        var cart = await CartWithItems().FirstOrDefaultAsync(c => c.SessionId == sessionId);
+        if (cart is null || cart.Items.Count == 0) return BadRequest("Cart is empty.");
+
+        var (p, error) = await ComputePricing(cart, coupon, CurrentUserId);
+        if (p is null) return BadRequest(error);
+        return Ok(new
+        {
+            subtotal = p.Subtotal, discount = p.Discount, shipping = p.Shipping, tax = p.Tax, total = p.Total,
+            firstOrderApplied = p.FirstOrderApplied,
+            firstOrderPercent = p.FirstOrderApplied ? p.Coupon!.DiscountValue : (decimal?)null
+        });
+    }
+
+    /// <summary>Lets the storefront tell a new customer about the first-order offer right after login.</summary>
+    [HttpGet("first-order-offer")]
+    public async Task<IActionResult> FirstOrderOffer()
+    {
+        var userId = CurrentUserId;
+        var coupon = await _db.Coupons.FirstOrDefaultAsync(c => c.Code == FirstOrderCode && c.IsActive
+            && c.ValidFrom <= DateTime.UtcNow && c.ValidTo >= DateTime.UtcNow);
+        var eligible = coupon is not null && await IsFirstTimeBuyer(userId)
+            && !await _db.CouponRedemptions.AnyAsync(r => r.CouponId == coupon.Id && r.UserId == userId);
+        return Ok(new
+        {
+            eligible,
+            code = FirstOrderCode,
+            percent = coupon?.DiscountValue ?? 0,
+            minSubtotal = coupon is null ? 0 : Math.Floor(coupon.MinOrderAmount)
+        });
+    }
+
+    [HttpPost("checkout/{sessionId}")]
+    public async Task<IActionResult> Checkout(string sessionId, CheckoutRequest req)
+    {
+        var userId = CurrentUserId;
+        var address = await _db.UserAddresses.FirstOrDefaultAsync(a => a.Id == req.AddressId && a.UserId == userId);
+        if (address is null) return BadRequest("Shipping address not found for this account.");
+
+        var cart = await CartWithItems().FirstOrDefaultAsync(c => c.SessionId == sessionId);
+        if (cart is null || cart.Items.Count == 0) return BadRequest("Cart is empty.");
+
+        foreach (var item in cart.Items)
+            if (item.Variant!.StockQty < item.Quantity)
+                return BadRequest($"Insufficient stock for {item.Variant.Product!.Name}.");
+
+        var (p, error) = await ComputePricing(cart, req.CouponCode, userId);
+        if (p is null) return BadRequest(error);
+
+        // Reuse an unpaid order for the same cart contents instead of creating a duplicate
+        // each time the shopper clicks Pay (closed popup, double-click, etc.).
+        var cartKey = string.Join("|", cart.Items.OrderBy(i => i.VariantId).Select(i => $"{i.VariantId}:{i.Quantity}"));
+        var pending = await _db.Orders.Include(o => o.Items)
+            .Where(o => o.UserId == userId && o.Status == "PENDING_PAYMENT").ToListAsync();
+        var order = pending.FirstOrDefault(o =>
+            string.Join("|", o.Items.OrderBy(i => i.VariantId).Select(i => $"{i.VariantId}:{i.Quantity}")) == cartKey);
+
+        if (order is null)
+        {
+            order = new Order
+            {
+                OrderNumber = $"TFA{DateTime.UtcNow:yyMMdd}{Random.Shared.Next(1000, 9999)}",
+                UserId = userId,
+                Status = "PENDING_PAYMENT",
+                PaymentGateway = "RAZORPAY"
+            };
+            order.Items = cart.Items.Select(i => new OrderItem
+            {
+                VariantId = i.VariantId,
+                ProductNameSnapshot = i.Variant!.Product!.Name,
+                SizeSnapshot = i.Variant.SizeLookup?.Label,
+                ColorSnapshot = i.Variant.ColorLookup?.Label,
+                UnitPrice = i.Variant.PriceOverride ?? i.Variant.Product.DiscountPrice ?? i.Variant.Product.BasePrice,
+                Quantity = i.Quantity,
+                LineTotal = (i.Variant.PriceOverride ?? i.Variant.Product.DiscountPrice ?? i.Variant.Product.BasePrice) * i.Quantity
+            }).ToList();
+            _db.Orders.Add(order);
+            _db.OrderStatusHistories.Add(new OrderStatusHistory { OrderId = order.Id, Status = "PENDING_PAYMENT", Note = "Order placed" });
+        }
+
+        // Address, coupon and totals are refreshed in case they changed since the last attempt.
+        order.ShippingAddressId = address.Id;
+        order.Subtotal = p.Subtotal;
+        order.DiscountAmount = p.Discount;
+        order.CouponId = p.Coupon?.Id;
+        order.ShippingFee = p.Shipping;
+        order.TaxAmount = p.Tax;
+        order.TotalAmount = p.Total;
+        order.PaymentStatus = "PENDING";
+        // Refer & Earn: just remembered here: the commission itself is only created once
+        // payment actually succeeds, in VerifyPayment below.
+        order.ReferralCode = string.IsNullOrWhiteSpace(req.ReferralCode) ? null : req.ReferralCode.Trim().ToUpperInvariant();
+        await _db.SaveChangesAsync();
+
+        var (rzpOrderId, keyId) = await _payments.CreateOrderAsync(p.Total, order.OrderNumber);
+        order.PaymentRefId = rzpOrderId;
+        await _db.SaveChangesAsync();
+
+        return Ok(new CreateOrderResponse(order.Id, order.OrderNumber, order.TotalAmount, rzpOrderId, keyId));
+    }
+
+    /// <summary>Called by the frontend's Razorpay Checkout success handler.</summary>
+    [HttpPost("verify-payment")]
+    public async Task<IActionResult> VerifyPayment(VerifyPaymentRequest req)
+    {
+        var order = await _db.Orders.Include(o => o.Items).FirstOrDefaultAsync(o => o.Id == req.OrderId && o.UserId == CurrentUserId);
+        if (order is null) return NotFound();
+
+        var valid = _payments.VerifySignature(req.RazorpayOrderId, req.RazorpayPaymentId, req.RazorpaySignature);
+        if (!valid)
+        {
+            order.PaymentStatus = "FAILED";
+            await _db.SaveChangesAsync();
+            return BadRequest(new { message = "Payment verification failed." });
+        }
+
+        order.PaymentStatus = "SUCCESS";
+        order.Status = "PAID";
+        order.PaymentRefId = req.RazorpayPaymentId;
+        _db.OrderStatusHistories.Add(new OrderStatusHistory { OrderId = order.Id, Status = "PAID", Note = "Payment received" });
+
+        // Decrement stock now that payment is confirmed.
+        foreach (var item in order.Items)
+        {
+            var variant = await _db.ProductVariants.FindAsync(item.VariantId);
+            if (variant != null)
+            {
+                variant.StockQty -= item.Quantity;
+                _db.InventoryTransactions.Add(new InventoryTransaction
+                {
+                    VariantId = variant.Id, ChangeQty = -item.Quantity, Reason = "SALE", ReferenceId = order.OrderNumber
+                });
+            }
+        }
+
+        if (order.CouponId.HasValue)
+        {
+            _db.CouponRedemptions.Add(new CouponRedemption
+            {
+                CouponId = order.CouponId.Value,
+                UserId = order.UserId,
+                OrderId = order.Id
+            });
+        }
+
+        // Remove exactly the purchased items from the shopper's cart (matched by variant), so
+        // anything they added afterwards stays put.
+        if (!string.IsNullOrWhiteSpace(req.SessionId))
+        {
+            var purchased = order.Items.Select(i => i.VariantId).ToList();
+            var cartId = await _db.Carts.Where(c => c.SessionId == req.SessionId)
+                .Select(c => (Guid?)c.Id).FirstOrDefaultAsync();
+            if (cartId.HasValue)
+            {
+                var cartItems = await _db.CartItems
+                    .Where(ci => ci.CartId == cartId.Value && purchased.Contains(ci.VariantId))
+                    .ToListAsync();
+                _db.CartItems.RemoveRange(cartItems);
+            }
+        }
+
+        await _db.SaveChangesAsync();
+        await CreateReferralCommissionIfApplicable(order);
+
+        var user = await _db.Users.FindAsync(order.UserId);
+        if (user != null)
+            await _notifications.SendOrderConfirmationAsync(order, user);
+
+        return Ok(new { message = "Payment verified, order confirmed.", order.OrderNumber });
+    }
+
+    [HttpGet("my")]
+    public async Task<IActionResult> MyOrders()
+    {
+        var orders = await _db.Orders.Where(o => o.UserId == CurrentUserId)
+            .OrderByDescending(o => o.PlacedAt)
+            .Select(o => new OrderSummaryDto(o.Id, o.OrderNumber, o.TotalAmount, o.Status, o.PaymentStatus, o.PlacedAt))
+            .ToListAsync();
+        return Ok(orders);
+    }
+
+    /// <summary>Full order view for the customer's tracking page (own orders only).</summary>
+    [HttpGet("{id:guid}")]
+    public async Task<IActionResult> GetOrder(Guid id)
+    {
+        var order = await _db.Orders.Include(o => o.Items).Include(o => o.History)
+            .FirstOrDefaultAsync(o => o.Id == id && o.UserId == CurrentUserId);
+        if (order is null) return NotFound();
+
+        var address = await _db.UserAddresses.FirstOrDefaultAsync(a => a.Id == order.ShippingAddressId);
+
+        var variantIds = order.Items.Select(i => i.VariantId).ToList();
+        var productInfo = await _db.ProductVariants.Where(v => variantIds.Contains(v.Id))
+            .Select(v => new
+            {
+                v.Id,
+                Slug = v.Product!.Slug,
+                Img = v.Product.Images.OrderBy(im => im.SortOrder).Select(im => im.ThumbUrl).FirstOrDefault()
+            }).ToDictionaryAsync(x => x.Id);
+
+        var items = order.Items.Select(i =>
+        {
+            productInfo.TryGetValue(i.VariantId, out var info);
+            return new OrderItemDto(i.ProductNameSnapshot, i.SizeSnapshot, i.ColorSnapshot, i.UnitPrice,
+                i.Quantity, i.LineTotal, info?.Slug, info?.Img);
+        }).ToList();
+
+        var dto = new OrderDetailDto(order.Id, order.OrderNumber, order.Status, order.PaymentStatus, order.PlacedAt,
+            order.Subtotal, order.DiscountAmount, order.ShippingFee, order.TaxAmount, order.TotalAmount,
+            order.CourierName, order.TrackingNumber, order.TrackingUrl, order.ShippedAt, order.DeliveredAt,
+            address is null ? null : new OrderAddressDto(address.Line1, address.Line2, address.City, address.State, address.Pincode),
+            items,
+            order.History.OrderBy(h => h.CreatedAt).Select(h => new OrderHistoryDto(h.Status, h.Note, h.CreatedAt)).ToList());
+
+        return Ok(dto);
+    }
+
+    private const int MaxAddressesPerUser = 5;
+
+    /// <summary>Saved addresses for the account's own address picker, newest-saved last (default first).</summary>
+    [HttpGet("addresses")]
+    public async Task<IActionResult> ListAddresses()
+    {
+        var addresses = await _db.UserAddresses.Where(a => a.UserId == CurrentUserId)
+            .OrderByDescending(a => a.IsDefault).ThenBy(a => a.Id)
+            .Select(a => new UserAddressDto(a.Id, a.Label, a.Line1, a.Line2, a.City, a.State, a.Pincode, a.Country, a.IsDefault))
+            .ToListAsync();
+        return Ok(addresses);
+    }
+
+    [HttpPost("addresses")]
+    public async Task<IActionResult> AddAddress(AddressRequest req)
+    {
+        var userId = CurrentUserId;
+        string Norm(string? v) => (v ?? "").Trim().ToLowerInvariant();
+
+        var saved = await _db.UserAddresses.Where(a => a.UserId == userId).ToListAsync();
+
+        // Reuse an identical saved address rather than inserting a duplicate on every attempt.
+        var existing = saved.FirstOrDefault(a => Norm(a.Line1) == Norm(req.Line1) && Norm(a.Line2) == Norm(req.Line2)
+                && Norm(a.City) == Norm(req.City) && Norm(a.State) == Norm(req.State) && Norm(a.Pincode) == Norm(req.Pincode));
+        if (existing != null) return Ok(existing);
+
+        if (saved.Count >= MaxAddressesPerUser)
+            return BadRequest(new { message = $"You can save up to {MaxAddressesPerUser} addresses. Delete one from My account to add another." });
+
+        var address = new UserAddress
+        {
+            UserId = userId, Label = req.Label, Line1 = req.Line1, Line2 = req.Line2,
+            City = req.City, State = req.State, Pincode = req.Pincode, Country = req.Country,
+            IsDefault = saved.Count == 0 // the first address a customer saves becomes their default
+        };
+        _db.UserAddresses.Add(address);
+        await _db.SaveChangesAsync();
+        return Ok(address);
+    }
+
+    /// <summary>Lets a customer free up a slot once they've hit the 5-address cap.</summary>
+    [HttpDelete("addresses/{id:guid}")]
+    public async Task<IActionResult> DeleteAddress(Guid id)
+    {
+        var address = await _db.UserAddresses.FirstOrDefaultAsync(a => a.Id == id && a.UserId == CurrentUserId);
+        if (address is null) return NotFound();
+        _db.UserAddresses.Remove(address);
+        await _db.SaveChangesAsync();
+        return NoContent();
+    }
+
+    /// <summary>
+    /// Retry payment for an order that was created but never paid (popup closed, payment
+    /// failed, etc.). Creates a fresh Razorpay order for the same amount and returns the
+    /// same shape as checkout so the frontend can reopen Razorpay. Stock is re-checked
+    /// because it isn't reserved until payment succeeds.
+    /// </summary>
+    [HttpPost("{orderId:guid}/pay")]
+    public async Task<IActionResult> PayExistingOrder(Guid orderId)
+    {
+        var order = await _db.Orders.Include(o => o.Items)
+            .FirstOrDefaultAsync(o => o.Id == orderId && o.UserId == CurrentUserId);
+        if (order is null) return NotFound();
+        if (order.PaymentStatus == "SUCCESS" || order.Status != "PENDING_PAYMENT" && order.Status != "PAYMENT_FAILED")
+            return BadRequest("This order is not awaiting payment.");
+
+        foreach (var item in order.Items)
+        {
+            var variant = await _db.ProductVariants.FindAsync(item.VariantId);
+            if (variant is null || variant.StockQty < item.Quantity)
+                return BadRequest($"{item.ProductNameSnapshot} is no longer available in the requested quantity.");
+        }
+
+        var (rzpOrderId, keyId) = await _payments.CreateOrderAsync(order.TotalAmount, order.OrderNumber);
+        order.PaymentRefId = rzpOrderId;
+        order.PaymentStatus = "PENDING";
+        await _db.SaveChangesAsync();
+
+        return Ok(new CreateOrderResponse(order.Id, order.OrderNumber, order.TotalAmount, rzpOrderId, keyId));
+    }
+
+    [HttpPost("apply-coupon")]
+    [AllowAnonymous]
+    public async Task<IActionResult> ApplyCouponPreview(ApplyCouponRequest req)
+    {
+        // Preview-only endpoint used on the cart page before login; final validation
+        // (including per-user usage limit) happens again server-side during checkout.
+        var coupon = await _db.Coupons.FirstOrDefaultAsync(c => c.Code == req.Code.ToUpperInvariant() && c.IsActive);
+        if (coupon is null || DateTime.UtcNow < coupon.ValidFrom || DateTime.UtcNow > coupon.ValidTo)
+            return Ok(new ApplyCouponResponse(false, "Coupon is invalid or expired.", 0));
+        if (req.CartSubtotal < coupon.MinOrderAmount)
+            return Ok(new ApplyCouponResponse(false, $"Minimum order amount is INR {coupon.MinOrderAmount}.", 0));
+
+        var discount = coupon.DiscountType == "PERCENT"
+            ? Math.Min(req.CartSubtotal * coupon.DiscountValue / 100, coupon.MaxDiscountAmount ?? decimal.MaxValue)
+            : coupon.DiscountValue;
+
+        return Ok(new ApplyCouponResponse(true, "Coupon applied.", discount));
+    }
+
+    private async Task<(bool valid, string message, decimal discount, Coupon? coupon)> EvaluateCoupon(
+        string code, decimal subtotal, Guid userId)
+    {
+        var coupon = await _db.Coupons.FirstOrDefaultAsync(c => c.Code == code.ToUpperInvariant() && c.IsActive);
+        if (coupon is null) return (false, "Coupon not found.", 0, null);
+        if (coupon.Code == FirstOrderCode && !await IsFirstTimeBuyer(userId))
+            return (false, "This code is only for your first order.", 0, null);
+        if (DateTime.UtcNow < coupon.ValidFrom || DateTime.UtcNow > coupon.ValidTo) return (false, "Coupon expired.", 0, null);
+        if (subtotal < coupon.MinOrderAmount) return (false, $"Minimum order amount is INR {coupon.MinOrderAmount}.", 0, null);
+
+        var userRedemptions = await _db.CouponRedemptions.CountAsync(r => r.CouponId == coupon.Id && r.UserId == userId);
+        if (userRedemptions >= coupon.UsageLimitPerUser) return (false, "Coupon usage limit reached for this account.", 0, null);
+
+        if (coupon.UsageLimitTotal.HasValue)
+        {
+            var total = await _db.CouponRedemptions.CountAsync(r => r.CouponId == coupon.Id);
+            if (total >= coupon.UsageLimitTotal.Value) return (false, "Coupon has been fully redeemed.", 0, null);
+        }
+
+        var discount = coupon.DiscountType == "PERCENT"
+            ? Math.Min(subtotal * coupon.DiscountValue / 100, coupon.MaxDiscountAmount ?? decimal.MaxValue)
+            : coupon.DiscountValue;
+
+        return (true, "OK", discount, coupon);
+    }
+
+    private const decimal ReferralMinOrderValue = 1000m;
+    private const decimal ReferralCommissionRate = 5m;
+
+    /// <summary>
+    /// Refer & Earn: called once a payment is confirmed. Resolves order.ReferralCode to its
+    /// owning user and, if everything checks out, records a pending commission - never shown
+    /// to the buyer, and silently skipped (never blocks the order) if the code is missing,
+    /// unknown, the order doesn't clear the minimum order value, or the buyer is the same
+    /// person as the referrer, whether that's the same account, the same phone number, or
+    /// the same email address (covers someone logging out and checking out again, or
+    /// checking out as a guest, with their own contact info).
+    /// </summary>
+    private async Task<bool> CreateReferralCommissionIfApplicable(Order order)
+    {
+        if (string.IsNullOrWhiteSpace(order.ReferralCode)) return false;
+        if (await _db.ReferralOrders.AnyAsync(r => r.OrderId == order.Id)) return false; // already recorded
+        if (order.Subtotal <= ReferralMinOrderValue) return false; // below the qualifying order value
+
+        var referrer = await _db.Users.FirstOrDefaultAsync(u => u.ReferralCode == order.ReferralCode);
+        if (referrer is null) return false; // unknown code
+
+        var buyer = await _db.Users.FindAsync(order.UserId);
+        var isSelfReferral = referrer.Id == order.UserId
+            || (buyer is not null && !string.IsNullOrWhiteSpace(buyer.Phone)
+                && string.Equals(buyer.Phone, referrer.Phone, StringComparison.OrdinalIgnoreCase))
+            || (buyer is not null && !string.IsNullOrWhiteSpace(buyer.Email) && !string.IsNullOrWhiteSpace(referrer.Email)
+                && string.Equals(buyer.Email, referrer.Email, StringComparison.OrdinalIgnoreCase));
+        if (isSelfReferral) return false;
+
+        var rate = ReferralCommissionRate;
+        var commission = Math.Round(order.Subtotal * rate / 100m, 2);
+
+        _db.ReferralOrders.Add(new ReferralOrder
+        {
+            OrderId = order.Id, ReferrerUserId = referrer.Id, BuyerUserId = order.UserId, Code = order.ReferralCode,
+            OrderValue = order.Subtotal, CommissionRate = rate, CommissionAmount = commission, Status = "PENDING"
+        });
+        await _db.SaveChangesAsync();
+        return true;
+    }
+}

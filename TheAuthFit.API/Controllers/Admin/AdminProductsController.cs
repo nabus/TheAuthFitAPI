@@ -1,0 +1,175 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using TheAuthFit.API.Data;
+using TheAuthFit.API.DTOs;
+using TheAuthFit.API.Models;
+
+namespace TheAuthFit.API.Controllers.Admin;
+
+/// <summary>
+/// Full CRUD for the catalog, protected by the "AdminOnly" policy. Handles product +
+/// variant (size/color/stock) + image (optionally color-tagged) + category tagging
+/// (many-to-many - a product can belong to more than one category, e.g. a unisex item
+/// tagged as both Men and Women) in one upsert, and exposes a dedicated GET-by-id shaped
+/// for prefilling the admin edit form.
+/// </summary>
+[ApiController]
+[Route("api/admin/products")]
+[Authorize(Policy = "AdminOnly")]
+public class AdminProductsController : ControllerBase
+{
+    private readonly ApplicationDbContext _db;
+    public AdminProductsController(ApplicationDbContext db) => _db = db;
+
+    [HttpGet]
+    public async Task<IActionResult> List([FromQuery] int page = 1, [FromQuery] int pageSize = 50)
+    {
+        var items = await _db.Products.Include(p => p.Variants).Include(p => p.Brand)
+            .OrderByDescending(p => p.CreatedAt)
+            .Skip((page - 1) * pageSize).Take(pageSize)
+            .Select(p => new
+            {
+                p.Id, p.Sku, p.Name, p.IsActive, p.BasePrice, p.DiscountPrice,
+                BrandName = p.Brand != null ? p.Brand.Name : null,
+                TotalStock = p.Variants.Sum(v => v.StockQty)
+            }).ToListAsync();
+        return Ok(items);
+    }
+
+    /// <summary>Full editable shape for one product - used to prefill the admin edit form.</summary>
+    [HttpGet("{id}")]
+    public async Task<IActionResult> GetById(Guid id)
+    {
+        var p = await _db.Products.Include(x => x.Images).Include(x => x.Variants).Include(x => x.Categories)
+            .FirstOrDefaultAsync(x => x.Id == id);
+        if (p is null) return NotFound();
+
+        var dto = new AdminProductDetailDto(
+            p.Id, p.Sku, p.Name, p.Slug, p.Description, p.BrandId, p.Categories.Select(c => c.Id).ToList(),
+            p.BasePrice, p.DiscountPrice, p.GstPercent,
+            p.Images.OrderBy(i => i.SortOrder).Select(i => new AdminProductImageDto(
+                i.Id, i.ImageUrl, i.CardUrl, i.ThumbUrl, i.ColorLookupId)).ToList(),
+            p.Variants.Select(v => new AdminProductVariantDto(v.Id, v.SizeLookupId, v.ColorLookupId,
+                v.VariantSku, v.PriceOverride, v.StockQty, v.ReorderLevel)).ToList());
+
+        return Ok(dto);
+    }
+
+    [HttpPost]
+    public async Task<IActionResult> Create(UpsertProductRequest req)
+    {
+        if (req.CategoryIds is null || req.CategoryIds.Count == 0)
+            return BadRequest(new { message = "At least one category is required (Men/Women/Kids/Unisex/Accessories)." });
+
+        var product = new Product
+        {
+            Sku = req.Sku, Name = req.Name, Slug = req.Slug, Description = req.Description,
+            BrandId = req.BrandId,
+            BasePrice = req.BasePrice, DiscountPrice = req.DiscountPrice, GstPercent = req.GstPercent
+        };
+        product.Images = req.Images.Select((img, i) => new ProductImage
+        {
+            ImageUrl = img.DetailUrl, CardUrl = img.CardUrl, ThumbUrl = img.ThumbUrl,
+            ColorLookupId = img.ColorLookupId, IsPrimary = i == 0, SortOrder = i
+        }).ToList();
+        product.Variants = req.Variants.Select(v => new ProductVariant
+        {
+            SizeLookupId = v.SizeLookupId, ColorLookupId = v.ColorLookupId,
+            VariantSku = v.VariantSku, PriceOverride = v.PriceOverride,
+            StockQty = v.StockQty, ReorderLevel = v.ReorderLevel
+        }).ToList();
+
+        if (req.CategoryIds.Count > 0)
+            product.Categories = await _db.Categories.Where(c => req.CategoryIds.Contains(c.Id)).ToListAsync();
+
+        _db.Products.Add(product);
+        await _db.SaveChangesAsync();
+        return CreatedAtAction(nameof(GetById), new { id = product.Id }, new { product.Id });
+    }
+
+    [HttpPut("{id}")]
+    public async Task<IActionResult> Update(Guid id, UpsertProductRequest req)
+    {
+        if (req.CategoryIds is null || req.CategoryIds.Count == 0)
+            return BadRequest(new { message = "At least one category is required (Men/Women/Kids/Unisex/Accessories)." });
+
+        var product = await _db.Products.Include(p => p.Images).Include(p => p.Variants).Include(p => p.Categories)
+            .FirstOrDefaultAsync(p => p.Id == id);
+        if (product is null) return NotFound();
+
+        product.Name = req.Name; product.Slug = req.Slug; product.Description = req.Description;
+        product.BrandId = req.BrandId;
+        product.BasePrice = req.BasePrice; product.DiscountPrice = req.DiscountPrice;
+        product.GstPercent = req.GstPercent; product.UpdatedAt = DateTime.UtcNow;
+
+        product.Categories.Clear();
+        if (req.CategoryIds.Count > 0)
+        {
+            var categories = await _db.Categories.Where(c => req.CategoryIds.Contains(c.Id)).ToListAsync();
+            foreach (var c in categories) product.Categories.Add(c);
+        }
+
+        _db.ProductImages.RemoveRange(product.Images);
+        product.Images = req.Images.Select((img, i) => new ProductImage
+        {
+            ProductId = product.Id, ImageUrl = img.DetailUrl, CardUrl = img.CardUrl, ThumbUrl = img.ThumbUrl,
+            ColorLookupId = img.ColorLookupId, IsPrimary = i == 0, SortOrder = i
+        }).ToList();
+
+        var incomingIds = req.Variants.Where(v => v.Id.HasValue).Select(v => v.Id!.Value).ToHashSet();
+        var toRemove = product.Variants.Where(v => !incomingIds.Contains(v.Id)).ToList();
+        _db.ProductVariants.RemoveRange(toRemove);
+
+        // New variants are inserted explicitly via DbSet.AddRange rather than
+        // product.Variants.Add(...): ProductVariant.Id is a client-generated Guid (already
+        // set by the time this object exists in C#), so EF's change tracker would otherwise
+        // mistake a brand-new row added to this already-tracked product for an existing one
+        // and try to UPDATE it instead of INSERT it - the same gotcha fixed earlier for
+        // review photos and addresses.
+        var newVariants = new List<ProductVariant>();
+        foreach (var v in req.Variants)
+        {
+            var existing = product.Variants.FirstOrDefault(x => x.Id == v.Id);
+            if (existing != null)
+            {
+                existing.SizeLookupId = v.SizeLookupId; existing.ColorLookupId = v.ColorLookupId;
+                existing.VariantSku = v.VariantSku; existing.PriceOverride = v.PriceOverride;
+                existing.StockQty = v.StockQty; existing.ReorderLevel = v.ReorderLevel;
+            }
+            else
+            {
+                newVariants.Add(new ProductVariant
+                {
+                    ProductId = product.Id, SizeLookupId = v.SizeLookupId, ColorLookupId = v.ColorLookupId,
+                    VariantSku = v.VariantSku, PriceOverride = v.PriceOverride,
+                    StockQty = v.StockQty, ReorderLevel = v.ReorderLevel
+                });
+            }
+        }
+        if (newVariants.Count > 0) _db.ProductVariants.AddRange(newVariants);
+
+        await _db.SaveChangesAsync();
+        return NoContent();
+    }
+
+    [HttpPatch("{id}/active")]
+    public async Task<IActionResult> SetActive(Guid id, [FromQuery] bool isActive)
+    {
+        var product = await _db.Products.FindAsync(id);
+        if (product is null) return NotFound();
+        product.IsActive = isActive;
+        await _db.SaveChangesAsync();
+        return NoContent();
+    }
+
+    [HttpDelete("{id}")]
+    public async Task<IActionResult> Delete(Guid id)
+    {
+        var product = await _db.Products.FindAsync(id);
+        if (product is null) return NotFound();
+        _db.Products.Remove(product); // consider soft-delete (IsActive=false) in production
+        await _db.SaveChangesAsync();
+        return NoContent();
+    }
+}
