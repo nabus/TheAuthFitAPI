@@ -38,9 +38,13 @@ public record AdminNotificationSummaryDto(int NewErrorCount, int LowStockCount, 
 /// the frontend card hides the rating pill in that case rather than showing "0 | 0".
 /// IsBestseller marks the catalogue-wide top sellers by units sold in paid orders (see
 /// ProductsController.GetBestsellerProductIds) - not a per-category or per-page ranking.</summary>
+/// PrimaryColorLookupId is whichever color the PrimaryImageUrl itself is tagged with (same
+/// image, same row - see ProductsController's matched OrderBy/FirstOrDefault pair), so the
+/// product detail page can be told to open on that same color instead of defaulting to
+/// whichever color happens to be first among the product's variants.
 public record ProductListItemDto(Guid Id, string Name, string Slug, string? PrimaryImageUrl,
-    decimal Price, decimal? DiscountPrice, string? BrandName, bool InStock, bool IsUnisex,
-    double? AverageRating, int ReviewCount, bool IsBestseller);
+    int? PrimaryColorLookupId, decimal Price, decimal? DiscountPrice, string? BrandName,
+    bool InStock, bool IsUnisex, double? AverageRating, int ReviewCount, bool IsBestseller);
 
 /// <summary>A single gallery photo with its three purpose-cropped variants, optionally tagged to one color.</summary>
 public record ProductImageDto(string DetailUrl, string CardUrl, string ThumbUrl, int? ColorLookupId);

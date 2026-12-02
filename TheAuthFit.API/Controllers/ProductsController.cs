@@ -175,8 +175,12 @@ public class ProductsController : ControllerBase
             .Select(p => new
             {
                 p.Id, p.Name, p.Slug,
-                PrimaryImageUrl = p.Images.Where(i => i.IsPrimary).Select(i => i.CardUrl).FirstOrDefault()
-                    ?? p.Images.Select(i => i.CardUrl).FirstOrDefault(),
+                PrimaryImageUrl = p.Images.Where(i => i.IsPrimary).OrderBy(i => i.SortOrder).Select(i => i.CardUrl).FirstOrDefault()
+                    ?? p.Images.OrderBy(i => i.SortOrder).Select(i => i.CardUrl).FirstOrDefault(),
+                // Same ordering as PrimaryImageUrl above, so this always resolves to the color
+                // tagged on that exact same image row - never a different, coincidentally-first one.
+                PrimaryColorLookupId = p.Images.Where(i => i.IsPrimary).OrderBy(i => i.SortOrder).Select(i => i.ColorLookupId).FirstOrDefault()
+                    ?? p.Images.OrderBy(i => i.SortOrder).Select(i => i.ColorLookupId).FirstOrDefault(),
                 p.BasePrice, p.DiscountPrice, BrandName = p.Brand != null ? p.Brand.Name : null,
                 InStock = p.Variants.Any(v => v.IsActive && v.StockQty > 0),
                 CategorySlugs = p.Categories.Select(c => c.Slug)
@@ -190,7 +194,7 @@ public class ProductsController : ControllerBase
         {
             ratings.TryGetValue(p.Id, out var rating);
             return new ProductListItemDto(
-                p.Id, p.Name, p.Slug, p.PrimaryImageUrl, p.BasePrice, p.DiscountPrice,
+                p.Id, p.Name, p.Slug, p.PrimaryImageUrl, p.PrimaryColorLookupId, p.BasePrice, p.DiscountPrice,
                 p.BrandName, p.InStock, ComputeIsUnisex(p.CategorySlugs),
                 rating.Count > 0 ? Math.Round(rating.Average, 1) : null, rating.Count,
                 bestsellers.Contains(p.Id));
@@ -334,8 +338,10 @@ public class ProductsController : ControllerBase
             .Select(p => new
             {
                 p.Id, p.Name, p.Slug, p.CreatedAt,
-                PrimaryImageUrl = p.Images.Where(i => i.IsPrimary).Select(i => i.CardUrl).FirstOrDefault()
-                    ?? p.Images.Select(i => i.CardUrl).FirstOrDefault(),
+                PrimaryImageUrl = p.Images.Where(i => i.IsPrimary).OrderBy(i => i.SortOrder).Select(i => i.CardUrl).FirstOrDefault()
+                    ?? p.Images.OrderBy(i => i.SortOrder).Select(i => i.CardUrl).FirstOrDefault(),
+                PrimaryColorLookupId = p.Images.Where(i => i.IsPrimary).OrderBy(i => i.SortOrder).Select(i => i.ColorLookupId).FirstOrDefault()
+                    ?? p.Images.OrderBy(i => i.SortOrder).Select(i => i.ColorLookupId).FirstOrDefault(),
                 p.BasePrice, p.DiscountPrice, BrandName = p.Brand != null ? p.Brand.Name : null,
                 InStock = p.Variants.Any(v => v.IsActive && v.StockQty > 0),
                 CategoryIds = p.Categories.Select(c => c.Id).ToList(),
@@ -357,7 +363,7 @@ public class ProductsController : ControllerBase
         {
             ratings.TryGetValue(p.Id, out var rating);
             return new ProductListItemDto(
-                p.Id, p.Name, p.Slug, p.PrimaryImageUrl, p.BasePrice, p.DiscountPrice,
+                p.Id, p.Name, p.Slug, p.PrimaryImageUrl, p.PrimaryColorLookupId, p.BasePrice, p.DiscountPrice,
                 p.BrandName, p.InStock, ComputeIsUnisex(p.CategorySlugs),
                 rating.Count > 0 ? Math.Round(rating.Average, 1) : null, rating.Count,
                 bestsellers.Contains(p.Id));
