@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using TheAuthFit.API.Data;
 using TheAuthFit.API.DTOs;
 using TheAuthFit.API.Models;
@@ -23,10 +24,16 @@ public class OrdersController : ControllerBase
     private readonly ApplicationDbContext _db;
     private readonly IPaymentService _payments;
     private readonly INotificationService _notifications;
+    private readonly IShiprocketService _shiprocket;
+    private readonly IInvoiceService _invoices;
+    private readonly IMemoryCache _cache;
+    private readonly ILogger<OrdersController> _logger;
 
-    public OrdersController(ApplicationDbContext db, IPaymentService payments, INotificationService notifications)
+    public OrdersController(ApplicationDbContext db, IPaymentService payments, INotificationService notifications,
+        IShiprocketService shiprocket, IInvoiceService invoices, IMemoryCache cache, ILogger<OrdersController> logger)
     {
-        _db = db; _payments = payments; _notifications = notifications;
+        _db = db; _payments = payments; _notifications = notifications; _shiprocket = shiprocket;
+        _invoices = invoices; _cache = cache; _logger = logger;
     }
 
     private Guid CurrentUserId => Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
@@ -298,9 +305,25 @@ public class OrdersController : ControllerBase
             order.CourierName, order.TrackingNumber, order.TrackingUrl, order.ShippedAt, order.DeliveredAt,
             address is null ? null : new OrderAddressDto(address.Line1, address.Line2, address.City, address.State, address.Pincode),
             items,
-            order.History.OrderBy(h => h.CreatedAt).Select(h => new OrderHistoryDto(h.Status, h.Note, h.CreatedAt)).ToList());
+            order.History.OrderBy(h => h.CreatedAt).Select(h => new OrderHistoryDto(h.Status, h.Note, h.CreatedAt)).ToList(),
+            order.RefundId, order.RefundedAmount, order.RefundedAt);
 
         return Ok(dto);
+    }
+
+    /// <summary>GST tax invoice PDF for the customer's own order, once payment has succeeded -
+    /// an order that hasn't been paid for yet has nothing to invoice.</summary>
+    [HttpGet("{id:guid}/invoice")]
+    public async Task<IActionResult> Invoice(Guid id)
+    {
+        var order = await _db.Orders.Include(o => o.Items).FirstOrDefaultAsync(o => o.Id == id && o.UserId == CurrentUserId);
+        if (order is null) return NotFound();
+        if (order.PaymentStatus != "SUCCESS") return BadRequest(new { message = "Invoice is available once payment is confirmed." });
+
+        var user = await _db.Users.FindAsync(CurrentUserId);
+        var address = await _db.UserAddresses.FindAsync(order.ShippingAddressId);
+        var pdf = _invoices.GenerateInvoice(order, user!, address);
+        return File(pdf, "application/pdf", $"Invoice-{order.OrderNumber}.pdf");
     }
 
     private const int MaxAddressesPerUser = 5;
@@ -382,6 +405,68 @@ public class OrdersController : ControllerBase
         await _db.SaveChangesAsync();
 
         return Ok(new CreateOrderResponse(order.Id, order.OrderNumber, order.TotalAmount, rzpOrderId, keyId));
+    }
+
+    /// <summary>
+    /// Customer self-cancel: only while the order is PAID or PACKED - once it's SHIPPED or
+    /// DELIVERED, the courier is already involved, so Returns is the right flow instead. If
+    /// Shiprocket already has a shipment on this order (status was PACKED), its cancel API is
+    /// called too so the pickup doesn't still go ahead; a failure there doesn't block the
+    /// cancellation itself, it's just reported back so admin can cancel it by hand in
+    /// Shiprocket's dashboard as a fallback - same philosophy as the shipment-creation call.
+    /// This only flips the order's status; it does NOT auto-refund - admin reviews and issues
+    /// the refund from the Orders screen (AdminOrdersController.IssueRefund), same as a
+    /// return's refund is a separate, deliberate admin action.
+    /// </summary>
+    [HttpPost("{id:guid}/cancel")]
+    public async Task<IActionResult> CancelOrder(Guid id, CancelOrderRequest req)
+    {
+        var order = await _db.Orders.FirstOrDefaultAsync(o => o.Id == id && o.UserId == CurrentUserId);
+        if (order is null) return NotFound();
+
+        if (order.Status != "PAID" && order.Status != "PACKED")
+            return BadRequest(new { message = "This order can no longer be cancelled online - once it's shipped, please file a return instead." });
+
+        string? shiprocketError = null;
+        if (!string.IsNullOrWhiteSpace(order.ShiprocketOrderId))
+        {
+            try
+            {
+                await _shiprocket.CancelShipmentAsync(order.ShiprocketOrderId);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Shiprocket cancel failed for order {OrderNumber}", order.OrderNumber);
+                shiprocketError = "Your order was cancelled, but we couldn't auto-cancel the courier pickup - our team will handle that manually.";
+            }
+        }
+
+        order.Status = "CANCELLED";
+        _db.OrderStatusHistories.Add(new OrderStatusHistory
+        {
+            OrderId = order.Id,
+            Status = "CANCELLED",
+            Note = string.IsNullOrWhiteSpace(req.Reason) ? "Cancelled by customer" : $"Cancelled by customer: {req.Reason.Trim()}"
+        });
+
+        // Refer & Earn: mirrors AdminOrdersController's own cancel/return handling - flags any
+        // already-paid commission for clawback rather than letting it ride on a cancelled order.
+        var referralOrder = await _db.ReferralOrders.FirstOrDefaultAsync(r => r.OrderId == order.Id);
+        if (referralOrder != null) referralOrder.Status = "CANCELLED";
+
+        _cache.Remove(ProductAggregateCacheKeys.BestsellerIds);
+
+        await _db.SaveChangesAsync();
+
+        var buyer = await _db.Users.FindAsync(order.UserId);
+        if (buyer != null) await _notifications.SendOrderCancelledAsync(order, buyer);
+
+        // This order was paid (PaymentStatus is only ever SUCCESS by the time Status can be
+        // PAID/PACKED), so there's always money to give back here - let the customer know
+        // it's coming rather than leaving them to wonder, even though the actual Razorpay
+        // refund is a separate, deliberate admin action (AdminOrdersController.IssueRefund).
+        var refundNote = " Your payment will be refunded to your original payment method within 5-7 working days.";
+        return Ok(new { message = (shiprocketError ?? "Order cancelled.") + refundNote });
     }
 
     [HttpPost("apply-coupon")]

@@ -4,15 +4,17 @@ using Microsoft.EntityFrameworkCore;
 using TheAuthFit.API.Data;
 using TheAuthFit.API.DTOs;
 using TheAuthFit.API.Models;
+using TheAuthFit.API.Services;
 
 namespace TheAuthFit.API.Controllers.Admin;
 
 /// <summary>
-/// Full CRUD for the catalog, protected by the "AdminOnly" policy. Handles product +
-/// variant (size/color/stock) + image (optionally color-tagged) + category tagging
-/// (many-to-many - a product can belong to more than one category, e.g. a unisex item
-/// tagged as both Men and Women) in one upsert, and exposes a dedicated GET-by-id shaped
-/// for prefilling the admin edit form.
+/// Full CRUD for the catalog. Reads (List/GetById) only need "AdminOnly", so a SUPPORT-role
+/// admin can browse the catalog; every write (Create/Update/SetActive/Delete) additionally
+/// requires "AdminManage" (SUPERADMIN/ADMIN only). Handles product + variant (size/color/
+/// stock) + image (optionally color-tagged) + category tagging (many-to-many - a product can
+/// belong to more than one category, e.g. a unisex item tagged as both Men and Women) in one
+/// upsert, and exposes a dedicated GET-by-id shaped for prefilling the admin edit form.
 /// </summary>
 [ApiController]
 [Route("api/admin/products")]
@@ -20,13 +22,29 @@ namespace TheAuthFit.API.Controllers.Admin;
 public class AdminProductsController : ControllerBase
 {
     private readonly ApplicationDbContext _db;
-    public AdminProductsController(ApplicationDbContext db) => _db = db;
+    private readonly INotificationService _notifications;
+    public AdminProductsController(ApplicationDbContext db, INotificationService notifications)
+    {
+        _db = db; _notifications = notifications;
+    }
 
     [HttpGet]
-    public async Task<IActionResult> List([FromQuery] int page = 1, [FromQuery] int pageSize = 50)
+    public async Task<IActionResult> List([FromQuery] bool? isActive, [FromQuery] int? brandId, [FromQuery] int? categoryId,
+        [FromQuery] string? search, [FromQuery] int page = 1, [FromQuery] int pageSize = 50)
     {
-        var items = await _db.Products.Include(p => p.Variants).Include(p => p.Brand)
-            .OrderByDescending(p => p.CreatedAt)
+        var query = _db.Products.Include(p => p.Variants).Include(p => p.Brand).Include(p => p.Categories).AsQueryable();
+
+        if (isActive.HasValue) query = query.Where(p => p.IsActive == isActive.Value);
+        if (brandId.HasValue) query = query.Where(p => p.BrandId == brandId.Value);
+        if (categoryId.HasValue) query = query.Where(p => p.Categories.Any(c => c.Id == categoryId.Value));
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim().ToLower();
+            query = query.Where(p => p.Name.ToLower().Contains(term) || p.Sku.ToLower().Contains(term));
+        }
+
+        var totalCount = await query.CountAsync();
+        var items = await query.OrderByDescending(p => p.CreatedAt)
             .Skip((page - 1) * pageSize).Take(pageSize)
             .Select(p => new
             {
@@ -34,7 +52,7 @@ public class AdminProductsController : ControllerBase
                 BrandName = p.Brand != null ? p.Brand.Name : null,
                 TotalStock = p.Variants.Sum(v => v.StockQty)
             }).ToListAsync();
-        return Ok(items);
+        return Ok(new { items, totalCount, page, pageSize });
     }
 
     /// <summary>Full editable shape for one product - used to prefill the admin edit form.</summary>
@@ -56,6 +74,7 @@ public class AdminProductsController : ControllerBase
         return Ok(dto);
     }
 
+    [Authorize(Policy = "AdminManage")]
     [HttpPost]
     public async Task<IActionResult> Create(UpsertProductRequest req)
     {
@@ -88,6 +107,7 @@ public class AdminProductsController : ControllerBase
         return CreatedAtAction(nameof(GetById), new { id = product.Id }, new { product.Id });
     }
 
+    [Authorize(Policy = "AdminManage")]
     [HttpPut("{id}")]
     public async Task<IActionResult> Update(Guid id, UpsertProductRequest req)
     {
@@ -128,14 +148,21 @@ public class AdminProductsController : ControllerBase
         // and try to UPDATE it instead of INSERT it - the same gotcha fixed earlier for
         // review photos and addresses.
         var newVariants = new List<ProductVariant>();
+        // Variants whose stock just crossed from zero back up to positive - checked before
+        // each existing variant's StockQty is overwritten below, so AdminInventoryController's
+        // own back-in-stock trigger isn't the only path that can fire it (admin can also just
+        // retype the stock number directly on this form).
+        var backInStockVariantIds = new List<Guid>();
         foreach (var v in req.Variants)
         {
             var existing = product.Variants.FirstOrDefault(x => x.Id == v.Id);
             if (existing != null)
             {
+                var wasOutOfStock = existing.StockQty <= 0;
                 existing.SizeLookupId = v.SizeLookupId; existing.ColorLookupId = v.ColorLookupId;
                 existing.VariantSku = v.VariantSku; existing.PriceOverride = v.PriceOverride;
                 existing.StockQty = v.StockQty; existing.ReorderLevel = v.ReorderLevel;
+                if (wasOutOfStock && v.StockQty > 0) backInStockVariantIds.Add(existing.Id);
             }
             else
             {
@@ -150,9 +177,14 @@ public class AdminProductsController : ControllerBase
         if (newVariants.Count > 0) _db.ProductVariants.AddRange(newVariants);
 
         await _db.SaveChangesAsync();
+
+        foreach (var variantId in backInStockVariantIds)
+            await _notifications.NotifyBackInStockAsync(variantId);
+
         return NoContent();
     }
 
+    [Authorize(Policy = "AdminManage")]
     [HttpPatch("{id}/active")]
     public async Task<IActionResult> SetActive(Guid id, [FromQuery] bool isActive)
     {
@@ -163,6 +195,7 @@ public class AdminProductsController : ControllerBase
         return NoContent();
     }
 
+    [Authorize(Policy = "AdminManage")]
     [HttpDelete("{id}")]
     public async Task<IActionResult> Delete(Guid id)
     {

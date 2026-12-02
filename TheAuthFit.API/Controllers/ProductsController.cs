@@ -1,7 +1,10 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using TheAuthFit.API.Data;
 using TheAuthFit.API.DTOs;
+using TheAuthFit.API.Models;
+using TheAuthFit.API.Services;
 
 namespace TheAuthFit.API.Controllers;
 
@@ -11,7 +14,17 @@ namespace TheAuthFit.API.Controllers;
 public class ProductsController : ControllerBase
 {
     private readonly ApplicationDbContext _db;
-    public ProductsController(ApplicationDbContext db) => _db = db;
+    private readonly IMemoryCache _cache;
+    public ProductsController(ApplicationDbContext db, IMemoryCache cache) { _db = db; _cache = cache; }
+
+    // Both aggregates below scan OrderItems/ProductReviews across the whole catalogue, so
+    // they're cached instead of being recomputed on every product-list request. The TTL here
+    // is just a safety net in case something changes data without going through the normal
+    // controllers below - in the normal path, ReviewsController evicts RatingStats the moment
+    // a review is saved/deleted, and AdminOrdersController evicts BestsellerIds the moment an
+    // order's status changes, so a new rating or sale is reflected on the very next request,
+    // not after a wait.
+    private static readonly TimeSpan AggregateCacheTtl = TimeSpan.FromMinutes(10);
 
     /// <summary>
     /// A product is shown with the "Unisex" badge when it's explicitly tagged with the
@@ -33,14 +46,15 @@ public class ProductsController : ControllerBase
         _ => new[] { category.ToLowerInvariant() }
     };
 
-    [HttpGet]
-    public async Task<IActionResult> List([FromQuery] string? category, [FromQuery] string? search,
-        [FromQuery] int page = 1, [FromQuery] int pageSize = 24)
+    /// <summary>
+    /// Shared by List() and FilterOptions() so the two can never drift apart - FilterOptions
+    /// needs to compute the price range and available colors for exactly the same set of
+    /// products that List() would return for this category/search, just without the price/
+    /// color filters themselves (so picking a color doesn't shrink the color checklist down
+    /// to just itself).
+    /// </summary>
+    private IQueryable<Product> FilterByCategoryAndSearch(IQueryable<Product> query, string? category, string? search)
     {
-        var query = _db.Products.Include(p => p.Images).Include(p => p.Brand)
-            .Include(p => p.Variants).Include(p => p.Categories)
-            .Where(p => p.IsActive).AsQueryable();
-
         if (!string.IsNullOrWhiteSpace(category))
         {
             var slugsToMatch = ExpandCategoryFilter(category);
@@ -48,7 +62,112 @@ public class ProductsController : ControllerBase
         }
 
         if (!string.IsNullOrWhiteSpace(search))
-            query = query.Where(p => p.Name.ToLower().Contains(search.ToLower()));
+        {
+            // Matches the product's own name, its brand, any category it's tagged with, or any
+            // color one of its active variants comes in - so searching "blue" or "nike" surfaces
+            // the right products even when that word isn't in the product name itself, same as
+            // clicking a color/brand/category suggestion from the typeahead below.
+            var term = search.ToLower();
+            query = query.Where(p =>
+                p.Name.ToLower().Contains(term) ||
+                (p.Brand != null && p.Brand.Name.ToLower().Contains(term)) ||
+                p.Categories.Any(c => c.Name.ToLower().Contains(term)) ||
+                p.Variants.Any(v => v.IsActive && v.ColorLookup != null && v.ColorLookup.Label.ToLower().Contains(term)));
+        }
+
+        return query;
+    }
+
+    /// <summary>Parses the comma-separated "colors=3,7,12" query param into color-lookup ids, silently
+    /// dropping anything that isn't a valid integer rather than failing the whole request.</summary>
+    private static int[] ParseColorIds(string? colors) =>
+        string.IsNullOrWhiteSpace(colors)
+            ? Array.Empty<int>()
+            : colors.Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => int.TryParse(s.Trim(), out var id) ? id : (int?)null)
+                .Where(id => id.HasValue)
+                .Select(id => id!.Value)
+                .ToArray();
+
+    /// <summary>
+    /// Average rating + review count per product, for the product card's rating pill. Only
+    /// IsVisible reviews count (a hidden/moderated review shouldn't move the public average).
+    /// A product with no visible reviews simply has no entry in the returned dictionary, so
+    /// callers should treat a missing key as "no rating yet" rather than a 0-star rating.
+    /// Computed catalogue-wide (not scoped to the ids the caller happens to need) and cached -
+    /// see AggregateCacheTtl above - since it's cheap to look up a handful of ids out of the
+    /// full dictionary in memory, but not cheap to re-run the GROUP BY on every request.
+    /// </summary>
+    private async Task<Dictionary<Guid, (double Average, int Count)>> GetRatingStats()
+    {
+        var cached = await _cache.GetOrCreateAsync(ProductAggregateCacheKeys.RatingStats, async entry =>
+        {
+            entry.AbsoluteExpirationRelativeToNow = AggregateCacheTtl;
+            var grouped = await _db.ProductReviews
+                .Where(r => r.IsVisible)
+                .GroupBy(r => r.ProductId)
+                .Select(g => new { ProductId = g.Key, Average = g.Average(r => (double)r.Rating), Count = g.Count() })
+                .ToListAsync();
+
+            return grouped.ToDictionary(g => g.ProductId, g => (g.Average, g.Count));
+        });
+
+        return cached!;
+    }
+
+    private static readonly string[] CompletedSaleStatuses = { "PAID", "PACKED", "SHIPPED", "DELIVERED" };
+    private const int BestsellerCount = 10;
+
+    /// <summary>
+    /// The catalogue-wide top sellers by units sold, counted from orders that actually paid
+    /// (PAID/PACKED/SHIPPED/DELIVERED - a cancelled or still-unpaid order doesn't count towards
+    /// "people are buying this"). Ranked across the whole catalogue, not per page or category,
+    /// so the bestseller badge means the same thing wherever it appears. Cached - see
+    /// AggregateCacheTtl above - so a burst of shop-page traffic doesn't re-run this scan once
+    /// per request; worth moving to a nightly materialized view instead if the orders table
+    /// grows large enough that even a cache-miss recompute becomes slow.
+    /// </summary>
+    private async Task<HashSet<Guid>> GetBestsellerProductIds()
+    {
+        var cached = await _cache.GetOrCreateAsync(ProductAggregateCacheKeys.BestsellerIds, async entry =>
+        {
+            entry.AbsoluteExpirationRelativeToNow = AggregateCacheTtl;
+            var topSellers = await (
+                from oi in _db.OrderItems
+                join o in _db.Orders on oi.OrderId equals o.Id
+                join v in _db.ProductVariants on oi.VariantId equals v.Id
+                where CompletedSaleStatuses.Contains(o.Status)
+                group oi by v.ProductId into g
+                orderby g.Sum(x => x.Quantity) descending
+                select g.Key)
+                .Take(BestsellerCount)
+                .ToListAsync();
+
+            return topSellers.ToHashSet();
+        });
+
+        return cached!;
+    }
+
+    [HttpGet]
+    public async Task<IActionResult> List([FromQuery] string? category, [FromQuery] string? search,
+        [FromQuery] decimal? minPrice, [FromQuery] decimal? maxPrice, [FromQuery] string? colors,
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 24)
+    {
+        var query = _db.Products.Include(p => p.Images).Include(p => p.Brand)
+            .Include(p => p.Variants).Include(p => p.Categories)
+            .Where(p => p.IsActive).AsQueryable();
+
+        query = FilterByCategoryAndSearch(query, category, search);
+
+        // Filtered against the effective price - what the shopper actually pays - not the
+        // pre-discount BasePrice, so the slider matches what's shown on the card.
+        if (minPrice.HasValue) query = query.Where(p => (p.DiscountPrice ?? p.BasePrice) >= minPrice.Value);
+        if (maxPrice.HasValue) query = query.Where(p => (p.DiscountPrice ?? p.BasePrice) <= maxPrice.Value);
+
+        var colorIds = ParseColorIds(colors);
+        if (colorIds.Length > 0)
+            query = query.Where(p => p.Variants.Any(v => v.IsActive && v.ColorLookupId != null && colorIds.Contains(v.ColorLookupId.Value)));
 
         var raw = await query
             .OrderByDescending(p => p.CreatedAt)
@@ -64,11 +183,135 @@ public class ProductsController : ControllerBase
             })
             .ToListAsync();
 
-        var items = raw.Select(p => new ProductListItemDto(
-            p.Id, p.Name, p.Slug, p.PrimaryImageUrl, p.BasePrice, p.DiscountPrice,
-            p.BrandName, p.InStock, ComputeIsUnisex(p.CategorySlugs))).ToList();
+        var ratings = await GetRatingStats();
+        var bestsellers = await GetBestsellerProductIds();
+
+        var items = raw.Select(p =>
+        {
+            ratings.TryGetValue(p.Id, out var rating);
+            return new ProductListItemDto(
+                p.Id, p.Name, p.Slug, p.PrimaryImageUrl, p.BasePrice, p.DiscountPrice,
+                p.BrandName, p.InStock, ComputeIsUnisex(p.CategorySlugs),
+                rating.Count > 0 ? Math.Round(rating.Average, 1) : null, rating.Count,
+                bestsellers.Contains(p.Id));
+        }).ToList();
 
         return Ok(items);
+    }
+
+    /// <summary>
+    /// Bounds + options for the shop page's filter sidebar: the effective price range and the
+    /// colors actually available, for this category/search context - deliberately NOT narrowed
+    /// by the price/color filters themselves (see FilterByCategoryAndSearch), so adjusting the
+    /// price slider or ticking a color box doesn't make other, still-valid options disappear
+    /// from the checklist.
+    /// </summary>
+    [HttpGet("filter-options")]
+    public async Task<IActionResult> FilterOptions([FromQuery] string? category, [FromQuery] string? search)
+    {
+        var query = FilterByCategoryAndSearch(_db.Products.Where(p => p.IsActive), category, search);
+
+        var prices = await query.Select(p => p.DiscountPrice ?? p.BasePrice).ToListAsync();
+        var minPrice = prices.Count > 0 ? prices.Min() : 0m;
+        var maxPrice = prices.Count > 0 ? prices.Max() : 0m;
+
+        var colorIds = await query
+            .SelectMany(p => p.Variants.Where(v => v.IsActive && v.ColorLookupId != null).Select(v => v.ColorLookupId!.Value))
+            .Distinct()
+            .ToListAsync();
+
+        var colors = await _db.LookupValues
+            .Where(l => l.IsActive && colorIds.Contains(l.Id))
+            .OrderBy(l => l.SortOrder)
+            .Select(l => new LookupValueDto(l.Id, l.Code, l.Label, l.SortOrder, l.IsActive, l.SwatchHex))
+            .ToListAsync();
+
+        return Ok(new ProductFilterOptionsDto(minPrice, maxPrice, colors));
+    }
+
+    /// <summary>
+    /// Header search typeahead: fires on every keystroke (once the component debounces it), so
+    /// it stays cheap - no rating/bestseller lookups, just category/brand name matches (with a
+    /// real product count each) plus the 3 newest matching products for a quick visual preview.
+    /// Under 2 characters returns nothing rather than a near-useless "everything matches" list.
+    /// </summary>
+    [HttpGet("search-suggestions")]
+    public async Task<IActionResult> SearchSuggestions([FromQuery] string? q)
+    {
+        var query = (q ?? "").Trim();
+        if (query.Length < 2) return Ok(new SearchSuggestionsDto(query, 0, new(), new()));
+
+        var term = query.ToLower();
+
+        var categoryMatches = await _db.Categories
+            .Where(c => c.IsActive && c.Name.ToLower().Contains(term))
+            .Select(c => new { c.Name, c.Slug, Count = c.Products.Count(p => p.IsActive) })
+            .Where(c => c.Count > 0)
+            .OrderByDescending(c => c.Count)
+            .Take(3)
+            .ToListAsync();
+
+        var brandMatches = await _db.Brands
+            .Where(b => b.IsActive && b.Name.ToLower().Contains(term))
+            .Select(b => new { b.Name, Count = _db.Products.Count(p => p.IsActive && p.BrandId == b.Id) })
+            .Where(b => b.Count > 0)
+            .OrderByDescending(b => b.Count)
+            .Take(3)
+            .ToListAsync();
+
+        // Colors matched separately from the price/color filter's own color list (FilterOptions):
+        // here any active color works, regardless of category/search context, since the
+        // typeahead fires globally. Count is distinct products (not variants) wearing that
+        // color, across an active product with at least one active variant in it.
+        var colorLookups = await _db.LookupValues.Include(l => l.LookupType)
+            .Where(l => l.IsActive && l.LookupType!.Code == "COLOR" && l.Label.ToLower().Contains(term))
+            .Select(l => new { l.Id, l.Label, l.SwatchHex })
+            .ToListAsync();
+
+        var colorMatches = new List<SearchMatchDto>();
+        if (colorLookups.Count > 0)
+        {
+            var colorIds = colorLookups.Select(c => c.Id).ToList();
+            var colorCounts = await _db.ProductVariants
+                .Where(v => v.IsActive && v.ColorLookupId != null && colorIds.Contains(v.ColorLookupId.Value) && v.Product!.IsActive)
+                .Select(v => new { v.ColorLookupId, v.ProductId })
+                .Distinct()
+                .GroupBy(x => x.ColorLookupId)
+                .Select(g => new { ColorId = g.Key!.Value, Count = g.Count() })
+                .ToListAsync();
+
+            colorMatches = colorLookups
+                .Join(colorCounts, c => c.Id, cc => cc.ColorId,
+                    (c, cc) => new SearchMatchDto(c.Label, "color", cc.Count, null, c.Id, c.SwatchHex))
+                .ToList();
+        }
+
+        var matches = categoryMatches.Select(c => new SearchMatchDto(c.Name, "category", c.Count, c.Slug, null, null))
+            .Concat(brandMatches.Select(b => new SearchMatchDto(b.Name, "brand", b.Count, null, null, null)))
+            .Concat(colorMatches)
+            .OrderByDescending(m => m.Count)
+            .Take(4)
+            .ToList();
+
+        var productQuery = FilterByCategoryAndSearch(_db.Products.Where(p => p.IsActive), null, query);
+        var totalCount = await productQuery.CountAsync();
+
+        var previewRaw = await productQuery
+            .OrderByDescending(p => p.CreatedAt)
+            .Take(3)
+            .Select(p => new
+            {
+                p.Name, p.Slug, p.BasePrice, p.DiscountPrice,
+                PrimaryImageUrl = p.Images.Where(i => i.IsPrimary).Select(i => i.CardUrl).FirstOrDefault()
+                    ?? p.Images.Select(i => i.CardUrl).FirstOrDefault()
+            })
+            .ToListAsync();
+
+        var products = previewRaw
+            .Select(p => new SearchPreviewProductDto(p.Name, p.Slug, p.PrimaryImageUrl, p.BasePrice, p.DiscountPrice))
+            .ToList();
+
+        return Ok(new SearchSuggestionsDto(query, totalCount, matches, products));
     }
 
     /// <summary>
@@ -100,15 +343,25 @@ public class ProductsController : ControllerBase
             })
             .ToListAsync();
 
-        var items = raw
+        var ranked = raw
             .OrderByDescending(p => p.CategoryIds.Count(id => current.CategoryIds.Contains(id)))
             .ThenByDescending(p => p.InStock)
             .ThenByDescending(p => p.CreatedAt)
             .Take(take)
-            .Select(p => new ProductListItemDto(
-                p.Id, p.Name, p.Slug, p.PrimaryImageUrl, p.BasePrice, p.DiscountPrice,
-                p.BrandName, p.InStock, ComputeIsUnisex(p.CategorySlugs)))
             .ToList();
+
+        var ratings = await GetRatingStats();
+        var bestsellers = await GetBestsellerProductIds();
+
+        var items = ranked.Select(p =>
+        {
+            ratings.TryGetValue(p.Id, out var rating);
+            return new ProductListItemDto(
+                p.Id, p.Name, p.Slug, p.PrimaryImageUrl, p.BasePrice, p.DiscountPrice,
+                p.BrandName, p.InStock, ComputeIsUnisex(p.CategorySlugs),
+                rating.Count > 0 ? Math.Round(rating.Average, 1) : null, rating.Count,
+                bestsellers.Contains(p.Id));
+        }).ToList();
 
         return Ok(items);
     }

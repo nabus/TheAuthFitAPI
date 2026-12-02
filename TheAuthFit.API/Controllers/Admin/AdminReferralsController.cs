@@ -28,15 +28,22 @@ public class AdminReferralsController : ControllerBase
     /// <summary>7-day grace period after delivery before a commission becomes payable.</summary>
     private const int GraceDays = 7;
 
+    /// <summary>
+    /// DisplayStatus only exists after the per-row computation below (it isn't a column), so
+    /// unlike the other admin grids, the status filter, search and paging all have to happen
+    /// AFTER that computation rather than as a SQL WHERE/Skip/Take - fine at this table's size,
+    /// but means every matching row is still loaded and computed first.
+    /// </summary>
     [HttpGet]
-    public async Task<IActionResult> List()
+    public async Task<IActionResult> List([FromQuery] string? status, [FromQuery] string? search,
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 50)
     {
         var rows = await _db.ReferralOrders
             .Include(r => r.Order)
             .OrderByDescending(r => r.CreatedAt)
             .ToListAsync();
 
-        if (rows.Count == 0) return Ok(new List<AdminReferralOrderDto>());
+        if (rows.Count == 0) return Ok(new { items = new List<AdminReferralOrderDto>(), totalCount = 0, page, pageSize });
 
         var referrerIds = rows.Select(r => r.ReferrerUserId).Distinct().ToList();
         var buyerIds = rows.Select(r => r.BuyerUserId).Distinct().ToList();
@@ -71,11 +78,30 @@ public class AdminReferralsController : ControllerBase
                 r.OrderValue, r.CommissionRate, r.CommissionAmount,
                 order.Status, order.DeliveredAt, eligibleAt, display, needsClawback,
                 r.PaidAt, r.PayoutReference, r.CreatedAt);
-        }).ToList();
+        }).AsEnumerable();
 
-        return Ok(result);
+        // AWAITING_DELIVERY carries the order's own status in parens (e.g. "AWAITING_DELIVERY
+        // (PACKED)"), so match the filter against its prefix rather than requiring an exact
+        // string match the dropdown could never actually send.
+        if (!string.IsNullOrWhiteSpace(status))
+            result = result.Where(r => r.DisplayStatus == status || r.DisplayStatus.StartsWith(status + " ("));
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim().ToLower();
+            result = result.Where(r => r.OrderNumber.ToLower().Contains(term)
+                || r.ReferrerName.ToLower().Contains(term) || r.ReferrerPhone.ToLower().Contains(term)
+                || r.BuyerName.ToLower().Contains(term) || r.BuyerPhone.ToLower().Contains(term));
+        }
+
+        var allMatching = result.ToList();
+        var totalCount = allMatching.Count;
+        var items = allMatching.Skip((Math.Max(page, 1) - 1) * pageSize).Take(pageSize);
+
+        return Ok(new { items, totalCount, page, pageSize });
     }
 
+    [Authorize(Policy = "AdminManage")]
     [HttpGet("{id:guid}/bank-details")]
     public async Task<IActionResult> GetBankDetails(Guid id)
     {
@@ -92,6 +118,7 @@ public class AdminReferralsController : ControllerBase
         return Ok(new AdminReferralBankDetailDto(bank.AccountHolderName, accountNumber, bank.Ifsc));
     }
 
+    [Authorize(Policy = "AdminManage")]
     [HttpPatch("{id:guid}/paid")]
     public async Task<IActionResult> MarkPaid(Guid id, MarkReferralPaidRequest req)
     {

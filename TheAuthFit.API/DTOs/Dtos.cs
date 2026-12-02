@@ -16,9 +16,31 @@ public record AuthResponse(string Token, DateTime ExpiresAt, object User);
 // ---------- Countries ----------
 public record CountryDto(int Id, string IsoCode, string Name, string DialCode, string? FlagEmoji);
 
+// ---------- Delivery pincode check ----------
+/// <summary>Result of the product page's "Check delivery" pincode lookup. City/State come from
+/// a separate free postal lookup (India Post), not from Shiprocket - either can be null if that
+/// lookup didn't find anything, without affecting Serviceable.</summary>
+public record PincodeCheckResultDto(bool Serviceable, string? EstimatedDelivery, bool CodAvailable, string? City, string? State);
+
+// ---------- Admin: application error/warning logs ----------
+// List rows omit StackTrace to keep the page payload small; the detail endpoint includes it.
+public record AppLogListItemDto(long Id, DateTime OccurredAt, string Level, string Category, string Message,
+    string? ExceptionType, string? RequestMethod, string? RequestPath);
+public record AppLogDetailDto(long Id, DateTime OccurredAt, string Level, string Category, string Message,
+    string? ExceptionType, string? StackTrace, string? RequestMethod, string? RequestPath);
+
+// ---------- Admin: top-bar notification icons ----------
+public record AdminNotificationSummaryDto(int NewErrorCount, int LowStockCount, int PendingReturnsCount,
+    int PendingRefundsCount, int PayoutsReadyCount);
+
 // ---------- Products ----------
+/// <summary>AverageRating/ReviewCount are null/0 when the product has no visible reviews yet -
+/// the frontend card hides the rating pill in that case rather than showing "0 | 0".
+/// IsBestseller marks the catalogue-wide top sellers by units sold in paid orders (see
+/// ProductsController.GetBestsellerProductIds) - not a per-category or per-page ranking.</summary>
 public record ProductListItemDto(Guid Id, string Name, string Slug, string? PrimaryImageUrl,
-    decimal Price, decimal? DiscountPrice, string? BrandName, bool InStock, bool IsUnisex);
+    decimal Price, decimal? DiscountPrice, string? BrandName, bool InStock, bool IsUnisex,
+    double? AverageRating, int ReviewCount, bool IsBestseller);
 
 /// <summary>A single gallery photo with its three purpose-cropped variants, optionally tagged to one color.</summary>
 public record ProductImageDto(string DetailUrl, string CardUrl, string ThumbUrl, int? ColorLookupId);
@@ -83,9 +105,20 @@ public record OrderHistoryDto(string Status, string? Note, DateTime CreatedAt);
 public record OrderDetailDto(Guid Id, string OrderNumber, string Status, string PaymentStatus, DateTime PlacedAt,
     decimal Subtotal, decimal DiscountAmount, decimal ShippingFee, decimal TaxAmount, decimal TotalAmount,
     string? CourierName, string? TrackingNumber, string? TrackingUrl, DateTime? ShippedAt, DateTime? DeliveredAt,
-    OrderAddressDto? Address, List<OrderItemDto> Items, List<OrderHistoryDto> History);
+    OrderAddressDto? Address, List<OrderItemDto> Items, List<OrderHistoryDto> History,
+    string? RefundId, decimal? RefundedAmount, DateTime? RefundedAt);
 
 public record UpdateOrderStatusRequest(string Status, string? Note, string? CourierName, string? TrackingNumber, string? TrackingUrl);
+
+/// <summary>Bulk status change for the admin Orders grid's row-checkbox selection - see
+/// AdminOrdersController.BulkUpdateStatus. Deliberately simpler than the single-order
+/// UpdateStatus: no courier/tracking fields (those are per-order) and no Shiprocket call, since
+/// a bulk "mark as Packed" has no per-order address/courier decision to make automatically.</summary>
+public record BulkOrderStatusRequest(List<Guid> OrderIds, string Status, string? Note);
+
+/// <summary>Customer self-cancel, only allowed while an order is PAID or PACKED (see
+/// OrdersController.CancelOrder). Reason is optional and just recorded in order history.</summary>
+public record CancelOrderRequest(string? Reason);
 
 // ---------- Reviews ----------
 public record ReviewImageDto(string Url, string ThumbUrl);
@@ -100,6 +133,29 @@ public record AdminReviewDto(Guid Id, string ProductName, string ProductSlug, st
 // ---------- Lookup / master data ----------
 public record LookupValueDto(int Id, string Code, string Label, int SortOrder, bool IsActive, string? SwatchHex);
 public record UpsertLookupValueRequest(string TypeCode, string Code, string Label, int SortOrder, string? SwatchHex);
+
+/// <summary>
+/// For the shop page's price slider + color checkboxes. MinPrice/MaxPrice are the effective
+/// (post-discount) price bounds, and Colors lists only the colors actually worn by an active
+/// variant of a product in this category/search context - never the full colour lookup table,
+/// so a shopper never sees a checkbox for a color nothing in view actually comes in.
+/// </summary>
+public record ProductFilterOptionsDto(decimal MinPrice, decimal MaxPrice, List<LookupValueDto> Colors);
+
+/// <summary>
+/// One typeahead row below the search box: a category, brand, or color whose name matches what's
+/// been typed, plus how many active products it would turn up if clicked. Count is the size of
+/// that whole category/brand/color (not re-filtered by the typed text), since clicking the
+/// suggestion is meant to browse it, not re-run the same text search.
+/// </summary>
+public record SearchMatchDto(string Label, string Type, int Count, string? CategorySlug, int? ColorId, string? SwatchHex);
+
+/// <summary>Minimal product shape for the typeahead's preview thumbnails - just enough to show
+/// an image, name and price, not the full ProductListItemDto (no rating/bestseller lookups for
+/// a dropdown that fires on every keystroke).</summary>
+public record SearchPreviewProductDto(string Name, string Slug, string? PrimaryImageUrl, decimal Price, decimal? DiscountPrice);
+
+public record SearchSuggestionsDto(string Query, int TotalCount, List<SearchMatchDto> Matches, List<SearchPreviewProductDto> Products);
 
 // ---------- Admin: full product detail for the edit form ----------
 public record AdminProductImageDto(int Id, string DetailUrl, string CardUrl, string ThumbUrl, int? ColorLookupId);
@@ -117,14 +173,25 @@ public record ReturnableOrderItemDto(Guid OrderItemId, Guid OrderId, string Orde
 public record CreateReturnRequest(Guid OrderId, Guid OrderItemId, string Reason, string? Description);
 
 public record ReturnRequestDto(Guid Id, string OrderNumber, string ProductName, string? Size, string? Color,
-    string Reason, string? Description, string Status, DateTime CreatedAt);
+    string Reason, string? Description, string Status, DateTime CreatedAt, List<string> PhotoUrls,
+    string PickupStatus, string? PickupAwbCode, string? PickupCourierName, DateTime? PickupScheduledAt);
 
-/// <summary>Admin view - includes who filed it, since the admin queue isn't scoped to one customer.</summary>
+/// <summary>Admin view - includes who filed it, since the admin queue isn't scoped to one customer.
+/// ItemAmount is the returned item's own line total (UnitPrice * Quantity), shown as the
+/// suggested/default refund amount - admin can still override it in IssueRefundRequest.
+/// PickupStatus/PickupError mirror the Shiprocket reverse-pickup flow triggered on approval -
+/// see AdminReturnsController.UpdateStatus and SchedulePickup.</summary>
 public record AdminReturnRequestDto(Guid Id, string OrderNumber, string CustomerName, string CustomerPhone,
     string ProductName, string? Size, string? Color, string Reason, string? Description,
-    string Status, string? AdminNotes, DateTime CreatedAt);
+    string Status, string? AdminNotes, DateTime CreatedAt, decimal ItemAmount,
+    string? RefundId, decimal? RefundedAmount, DateTime? RefundedAt, List<string> PhotoUrls,
+    string PickupStatus, string? PickupAwbCode, string? PickupCourierName, DateTime? PickupScheduledAt, string? PickupError);
 
 public record UpdateReturnStatusRequest(string Status, string? AdminNotes);
+
+/// <summary>Amount is optional - defaults to the returned item's own line total
+/// (ItemAmount above) when omitted, and is rejected if it exceeds that amount.</summary>
+public record IssueRefundRequest(decimal? Amount);
 
 // ---------- Refer & Earn ----------
 public record ReferralBankDetailDto(string AccountHolderName, string AccountNumberMasked, string Ifsc);
@@ -147,3 +214,18 @@ public record AdminReferralOrderDto(Guid Id, string OrderNumber, string Referrer
 
 public record MarkReferralPaidRequest(string PayoutReference);
 public record AdminReferralBankDetailDto(string AccountHolderName, string AccountNumber, string Ifsc);
+
+// ---------- Wishlist ----------
+public record WishlistItemDto(Guid ProductId, string Name, string Slug, string? PrimaryImageUrl,
+    decimal Price, decimal? DiscountPrice, bool InStock, DateTime CreatedAt);
+public record AddWishlistRequest(Guid ProductId);
+
+// ---------- Back-in-stock alerts ----------
+public record SubscribeStockAlertRequest(Guid VariantId);
+
+// ---------- Admin dashboard analytics ----------
+public record DailySalesPointDto(DateTime Date, decimal Revenue, int Orders);
+public record TopProductDto(string ProductName, int UnitsSold, decimal Revenue);
+public record OrderStatusCountDto(string Status, int Count);
+public record DashboardSummaryDto(int Days, decimal TotalRevenue, int OrderCount, decimal AvgOrderValue,
+    List<DailySalesPointDto> Daily, List<TopProductDto> TopProducts, List<OrderStatusCountDto> StatusBreakdown);

@@ -16,9 +16,26 @@ public class AdminCouponsController : ControllerBase
     public AdminCouponsController(ApplicationDbContext db) => _db = db;
 
     [HttpGet]
-    public async Task<IActionResult> List() =>
-        Ok(await _db.Coupons.OrderByDescending(c => c.Id).ToListAsync());
+    public async Task<IActionResult> List([FromQuery] bool? isActive, [FromQuery] string? search,
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 50)
+    {
+        var query = _db.Coupons.AsQueryable();
+        if (isActive.HasValue) query = query.Where(c => c.IsActive == isActive.Value);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim().ToLower();
+            query = query.Where(c => c.Code.ToLower().Contains(term)
+                || (c.Description != null && c.Description.ToLower().Contains(term)));
+        }
 
+        var totalCount = await query.CountAsync();
+        var items = await query.OrderByDescending(c => c.Id)
+            .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync();
+
+        return Ok(new { items, totalCount, page, pageSize });
+    }
+
+    [Authorize(Policy = "AdminManage")]
     [HttpPost]
     public async Task<IActionResult> Create(UpsertCouponRequest req)
     {
@@ -35,6 +52,7 @@ public class AdminCouponsController : ControllerBase
         return CreatedAtAction(nameof(List), new { id = coupon.Id }, coupon);
     }
 
+    [Authorize(Policy = "AdminManage")]
     [HttpPut("{id}")]
     public async Task<IActionResult> Update(int id, UpsertCouponRequest req)
     {
@@ -51,6 +69,7 @@ public class AdminCouponsController : ControllerBase
         return NoContent();
     }
 
+    [Authorize(Policy = "AdminManage")]
     [HttpDelete("{id}")]
     public async Task<IActionResult> Delete(int id)
     {

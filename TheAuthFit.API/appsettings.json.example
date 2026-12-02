@@ -9,6 +9,13 @@
 
   "PublicBaseUrl": "",
 
+  "Business": {
+    "LegalName": "The Auth Fit",
+    "Gstin": "REPLACE_ME",
+    "Address": "REPLACE_ME",
+    "SupportEmail": "orders@theauthfit.com"
+  },
+
   "ConnectionStrings": {
     "Default": "Host=localhost;Port=5432;Database=theauthfit;Username=postgres;Password=YOUR_DB_PASSWORD"
   },
@@ -40,13 +47,41 @@
   "Sms": {
     "Provider": "MSG91",
     "AuthKey": "REPLACE_ME",
-    "LogOnly": false,
+    "LogOnly": true,
     "Templates": {
       "Otp": {
         "FlowId": "REPLACE_ME",
         "Variables": [ "var1" ]
       },
       "OrderConfirmation": {
+        "FlowId": "REPLACE_ME",
+        "Variables": [ "var1", "var2", "var3" ]
+      },
+      "OrderShipped": {
+        "FlowId": "REPLACE_ME",
+        "Variables": [ "var1", "var2", "var3" ]
+      },
+      "OrderDelivered": {
+        "FlowId": "REPLACE_ME",
+        "Variables": [ "var1", "var2" ]
+      },
+      "OrderCancelled": {
+        "FlowId": "REPLACE_ME",
+        "Variables": [ "var1", "var2" ]
+      },
+      "RefundProcessed": {
+        "FlowId": "REPLACE_ME",
+        "Variables": [ "var1", "var2", "var3" ]
+      },
+      "BackInStock": {
+        "FlowId": "REPLACE_ME",
+        "Variables": [ "var1", "var2" ]
+      },
+      "AbandonedCart": {
+        "FlowId": "REPLACE_ME",
+        "Variables": [ "var1" ]
+      },
+      "ReturnPickupScheduled": {
         "FlowId": "REPLACE_ME",
         "Variables": [ "var1", "var2", "var3" ]
       }
@@ -72,6 +107,7 @@
     "ApiEmail": "REPLACE_ME",
     "ApiPassword": "REPLACE_ME",
     "PickupLocation": "REPLACE_ME",
-    "WebhookToken": "REPLACE_WITH_RANDOM_TOKEN (openssl rand -hex 24)"
+    "WebhookToken": "REPLACE_WITH_RANDOM_TOKEN (openssl rand -hex 24)",
+    "TestMode": true
   }
 }

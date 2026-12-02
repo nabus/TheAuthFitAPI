@@ -17,22 +17,37 @@ public class AdminReviewsController : ControllerBase
     public AdminReviewsController(ApplicationDbContext db) => _db = db;
 
     [HttpGet]
-    public async Task<IActionResult> List([FromQuery] int page = 1, [FromQuery] int pageSize = 50)
+    public async Task<IActionResult> List([FromQuery] int? rating, [FromQuery] bool? isVisible, [FromQuery] string? search,
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 50)
     {
-        var rows = await (from r in _db.ProductReviews
-                          join p in _db.Products on r.ProductId equals p.Id
-                          join u in _db.Users on r.UserId equals u.Id
-                          orderby r.CreatedAt descending
-                          select new
-                          {
-                              r.Id, ProductName = p.Name, ProductSlug = p.Slug, u.FullName, u.Phone,
-                              r.Rating, r.Comment, r.IsVisible, r.CreatedAt,
-                              Images = r.Images.OrderBy(i => i.SortOrder).Select(i => new ReviewImageDto(i.ImageUrl, i.ThumbUrl)).ToList()
-                          })
+        var query = from r in _db.ProductReviews
+                     join p in _db.Products on r.ProductId equals p.Id
+                     join u in _db.Users on r.UserId equals u.Id
+                     select new
+                     {
+                         r.Id, ProductName = p.Name, ProductSlug = p.Slug, u.FullName, u.Phone,
+                         r.Rating, r.Comment, r.IsVisible, r.CreatedAt,
+                         Images = r.Images.OrderBy(i => i.SortOrder).Select(i => new ReviewImageDto(i.ImageUrl, i.ThumbUrl)).ToList()
+                     };
+
+        if (rating.HasValue) query = query.Where(r => r.Rating == rating.Value);
+        if (isVisible.HasValue) query = query.Where(r => r.IsVisible == isVisible.Value);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim().ToLower();
+            query = query.Where(r => r.ProductName.ToLower().Contains(term)
+                || (r.FullName != null && r.FullName.ToLower().Contains(term))
+                || r.Phone.ToLower().Contains(term));
+        }
+
+        var totalCount = await query.CountAsync();
+        var rows = await query.OrderByDescending(r => r.CreatedAt)
             .Skip((Math.Max(page, 1) - 1) * pageSize).Take(pageSize).ToListAsync();
 
-        return Ok(rows.Select(r => new AdminReviewDto(r.Id, r.ProductName, r.ProductSlug,
-            ReviewsController.DisplayName(r.FullName), r.Phone, r.Rating, r.Comment, r.IsVisible, r.CreatedAt, r.Images)));
+        var items = rows.Select(r => new AdminReviewDto(r.Id, r.ProductName, r.ProductSlug,
+            ReviewsController.DisplayName(r.FullName), r.Phone, r.Rating, r.Comment, r.IsVisible, r.CreatedAt, r.Images));
+
+        return Ok(new { items, totalCount, page, pageSize });
     }
 
     [HttpPatch("{id:guid}/visible")]

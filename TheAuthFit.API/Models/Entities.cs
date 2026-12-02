@@ -166,7 +166,11 @@ public class AdminUser
     public string Username { get; set; } = default!;
     public string Email { get; set; } = default!;
     public string PasswordHash { get; set; } = default!;
-    public string Role { get; set; } = "ADMIN"; // SUPERADMIN, ADMIN, INVENTORY_MANAGER
+    /// <summary>SUPERADMIN, ADMIN - both satisfy the "AdminManage" policy (catalog, coupons,
+    /// referral payouts, inventory adjustments). SUPPORT is a view-only role for the order/
+    /// returns/reviews queues - satisfies "AdminOnly" but not "AdminManage". See Program.cs.
+    /// INVENTORY_MANAGER is an older, currently-unused convention kept for compatibility.</summary>
+    public string Role { get; set; } = "ADMIN"; // SUPERADMIN, ADMIN, SUPPORT, INVENTORY_MANAGER
     public bool IsActive { get; set; } = true;
     public DateTime? LastLoginAt { get; set; }
 }
@@ -203,6 +207,11 @@ public class Cart
     public string? SessionId { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+    /// <summary>Set once AbandonedCartReminderService has sent the one reminder it ever sends
+    /// for this cart's current contents - checked so a shopper never gets a second nudge for
+    /// the same abandoned cart. See CartController.Link for how UserId gets set in the first
+    /// place (carts start anonymous, keyed only by SessionId).</summary>
+    public DateTime? ReminderSentAt { get; set; }
     public List<CartItem> Items { get; set; } = new();
 }
 
@@ -249,6 +258,13 @@ public class Order
     /// from Checkout through to VerifyPayment, where the commission row actually gets created
     /// (only once payment succeeds) - see ReferralOrder.</summary>
     public string? ReferralCode { get; set; }
+    /// <summary>Set once AdminOrdersController.IssueRefund has confirmed a real Razorpay refund
+    /// for this (cancelled) order - RefundId being non-null blocks a second refund on the same
+    /// order. Mirrors ReturnRequest's own RefundId/RefundedAmount/RefundedAt, but at the whole-
+    /// order level rather than per returned item.</summary>
+    public string? RefundId { get; set; }
+    public decimal? RefundedAmount { get; set; }
+    public DateTime? RefundedAt { get; set; }
     public List<OrderItem> Items { get; set; } = new();
     public List<OrderStatusHistory> History { get; set; } = new();
 }
@@ -295,7 +311,8 @@ public class ReturnRequest
     public Guid OrderItemId { get; set; }
     public OrderItem? OrderItem { get; set; }
     public Guid UserId { get; set; }
-    /// <summary>FAULTY, WRONG_ITEM, WRONG_SIZE, NOT_AS_DESCRIBED, CHANGED_MIND, OTHER</summary>
+    /// <summary>FAULTY, WRONG_ITEM, WRONG_SIZE, NOT_AS_DESCRIBED, CHANGED_MIND, OTHER - the
+    /// last two were dropped from the dropdown/validation but old rows may still have them.</summary>
     public string Reason { get; set; } = default!;
     public string? Description { get; set; }
     /// <summary>PENDING, APPROVED, REJECTED, COMPLETED</summary>
@@ -303,6 +320,41 @@ public class ReturnRequest
     public string? AdminNotes { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? ResolvedAt { get; set; }
+
+    // Set only once AdminReturnsController.IssueRefund actually gets a successful response
+    // back from Razorpay's Refund API - RefundId being non-null is what prevents a second
+    // refund attempt on the same return request.
+    public string? RefundId { get; set; }
+    public decimal? RefundedAmount { get; set; }
+    public DateTime? RefundedAt { get; set; }
+
+    /// <summary>NOT_SCHEDULED, SCHEDULED, FAILED, PICKED_UP - set by AdminReturnsController the
+    /// moment a return is approved (auto-triggers a Shiprocket reverse pickup from the order's
+    /// own delivery address) and updated from there. See ShiprocketService.CreateReturnPickupAsync.</summary>
+    public string PickupStatus { get; set; } = "NOT_SCHEDULED";
+    public string? PickupShiprocketOrderId { get; set; }
+    public string? PickupAwbCode { get; set; }
+    public string? PickupCourierName { get; set; }
+    public DateTime? PickupScheduledAt { get; set; }
+    /// <summary>Set when the Shiprocket reverse-pickup call fails - approval itself still goes
+    /// through, same fallback pattern as the forward-shipment Shiprocket call, and admin can
+    /// retry from the Returns screen.</summary>
+    public string? PickupError { get; set; }
+
+    public List<ReturnRequestPhoto> Photos { get; set; } = new();
+}
+
+/// <summary>Optional photo evidence attached by the shopper when filing a return (e.g. proof
+/// of damage, or of the wrong item/size arriving) - see ReturnsController.UploadPhoto. One row
+/// per photo, same pattern as ProductImage.</summary>
+public class ReturnRequestPhoto
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid ReturnRequestId { get; set; }
+    public ReturnRequest? ReturnRequest { get; set; }
+    public string Url { get; set; } = default!;
+    public int SortOrder { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
 
 public class NotificationLog
@@ -377,4 +429,51 @@ public class ReferralOrder
     public DateTime? PaidAt { get; set; }
     public string? PayoutReference { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>One (user, product) pair the shopper has saved. Unique on the pair so re-clicking
+/// the heart on a product they've already saved is a no-op rather than a duplicate row.</summary>
+public class WishlistItem
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid UserId { get; set; }
+    public Guid ProductId { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>
+/// One (user, variant) subscription to a "notify me when back in stock" request. NotifiedAt
+/// is set once NotificationService.NotifyBackInStockAsync has actually emailed this
+/// subscriber, so a variant that fluctuates in and out of stock doesn't spam them on every
+/// restock - AdminInventoryController.Adjust and AdminProductsController.Update clear it back
+/// to null if the variant drops to zero again after notifying, re-arming the alert.
+/// </summary>
+public class StockAlert
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid UserId { get; set; }
+    public Guid VariantId { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? NotifiedAt { get; set; }
+}
+
+/// <summary>
+/// One row per Warning/Error/Critical logged anywhere in the API - written automatically by
+/// Logging/DatabaseLoggerProvider, which taps into the same ILogger&lt;T&gt; every controller
+/// and service already takes in its constructor. Nothing needs to call this directly: logging
+/// normally (e.g. _logger.LogError(ex, "...")) is enough for it to show up here and on the
+/// admin "System logs" page (AdminLogsController). Append-only and can grow large over time,
+/// so it's pruned periodically rather than kept forever - see AdminLogsController.Clear.
+/// </summary>
+public class AppErrorLog
+{
+    public long Id { get; set; }
+    public DateTime OccurredAt { get; set; } = DateTime.UtcNow;
+    public string Level { get; set; } = default!;      // "Warning", "Error", "Critical"
+    public string Category { get; set; } = default!;   // logger category - usually the logging class's full name
+    public string Message { get; set; } = default!;
+    public string? ExceptionType { get; set; }
+    public string? StackTrace { get; set; }             // full exception text (ex.ToString()), not just stack frames
+    public string? RequestPath { get; set; }
+    public string? RequestMethod { get; set; }
 }

@@ -33,6 +33,10 @@ public class ApplicationDbContext : DbContext
     public DbSet<ReviewImage> ReviewImages => Set<ReviewImage>();
     public DbSet<ReferralBankDetail> ReferralBankDetails => Set<ReferralBankDetail>();
     public DbSet<ReferralOrder> ReferralOrders => Set<ReferralOrder>();
+    public DbSet<WishlistItem> WishlistItems => Set<WishlistItem>();
+    public DbSet<StockAlert> StockAlerts => Set<StockAlert>();
+    public DbSet<ReturnRequestPhoto> ReturnRequestPhotos => Set<ReturnRequestPhoto>();
+    public DbSet<AppErrorLog> AppErrorLogs => Set<AppErrorLog>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -66,6 +70,8 @@ public class ApplicationDbContext : DbContext
         b.Entity<ReturnRequest>().ToTable("return_requests");
         b.Entity<ReturnRequest>().HasOne(r => r.Order).WithMany().HasForeignKey(r => r.OrderId);
         b.Entity<ReturnRequest>().HasOne(r => r.OrderItem).WithMany().HasForeignKey(r => r.OrderItemId);
+        b.Entity<ReturnRequestPhoto>().ToTable("return_request_photos");
+        b.Entity<ReturnRequest>().HasMany(r => r.Photos).WithOne(p => p.ReturnRequest).HasForeignKey(p => p.ReturnRequestId);
         b.Entity<Country>().ToTable("countries").HasIndex(c => c.IsoCode).IsUnique();
 
         b.Entity<Product>().HasMany(p => p.Images).WithOne().HasForeignKey(i => i.ProductId);
@@ -102,5 +108,13 @@ public class ApplicationDbContext : DbContext
         b.Entity<ReferralOrder>().ToTable("referral_orders")
             .HasIndex(r => r.OrderId).IsUnique();
         b.Entity<ReferralOrder>().HasOne(r => r.Order).WithMany().HasForeignKey(r => r.OrderId);
+
+        b.Entity<WishlistItem>().ToTable("wishlist_items")
+            .HasIndex(w => new { w.UserId, w.ProductId }).IsUnique();
+        b.Entity<StockAlert>().ToTable("stock_alerts")
+            .HasIndex(s => new { s.UserId, s.VariantId }).IsUnique();
+
+        b.Entity<AppErrorLog>().ToTable("app_error_logs")
+            .HasIndex(l => l.OccurredAt).IsDescending();
     }
 }

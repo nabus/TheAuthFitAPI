@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Mail;
 using System.Text;
+using Microsoft.EntityFrameworkCore;
 using TheAuthFit.API.Models;
 using TheAuthFit.API.Data;
 
@@ -11,6 +12,23 @@ public interface INotificationService
     Task SendEmailAsync(string to, string subject, string body);
     Task SendTemplatedSmsAsync(string toPhone, string templateKey, string[] values, Guid? orderId = null);
     Task SendOrderConfirmationAsync(Order order, AppUser user);
+    Task SendOrderShippedAsync(Order order, AppUser user);
+    Task SendOrderDeliveredAsync(Order order, AppUser user);
+    Task SendOrderCancelledAsync(Order order, AppUser user);
+    Task SendRefundProcessedAsync(Order order, AppUser user, decimal amount);
+    /// <summary>SMS sent from AdminReturnsController the moment a return's Shiprocket reverse
+    /// pickup is successfully scheduled, so the shopper knows a courier is coming and roughly
+    /// who/when.</summary>
+    Task SendReturnPickupScheduledAsync(ReturnRequest returnRequest, Order order, AppUser user);
+    /// <summary>Emails (and, once a DLT template is registered, SMS's) every unnotified
+    /// StockAlert subscriber for this variant, then marks them notified. No-op if nobody is
+    /// subscribed. See AdminInventoryController.Adjust / AdminProductsController.Update.</summary>
+    Task NotifyBackInStockAsync(Guid variantId);
+    /// <summary>One reminder email (and SMS, once a DLT template is registered) for a cart
+    /// that's been sitting untouched since it was linked to this user. Called by
+    /// AbandonedCartReminderService - never sends twice for the same cart (caller checks
+    /// Cart.ReminderSentAt first).</summary>
+    Task SendAbandonedCartReminderAsync(Cart cart, AppUser user);
 }
 
 /// <summary>
@@ -157,6 +175,149 @@ public class NotificationService : INotificationService
 
         await SendTemplatedSmsAsync(user.Phone, "OrderConfirmation",
             new[] { name, order.OrderNumber, order.TotalAmount.ToString("F2") }, order.Id);
+    }
+
+    /// <summary>
+    /// SMS-only (no email) - sent from AdminOrdersController the moment an order's status
+    /// flips to SHIPPED. Matches the Airtel-DLT-registered "AuthFit_Order_Shipped" template
+    /// exactly: "Your THE AUTH FIT order {#alp#} has been shipped via {#alp#}. Tracking ID:
+    /// {#alp#}. It will be delivered soon." - note there's no customer name in this template,
+    /// only order number / courier / tracking id, in that order. Needs
+    /// Sms:Templates:OrderShipped:FlowId set to the real MSG91 flow id once that template is
+    /// added there (still a placeholder as of this writing - see appsettings.json).
+    /// </summary>
+    public async Task SendOrderShippedAsync(Order order, AppUser user)
+    {
+        var courier = string.IsNullOrWhiteSpace(order.CourierName) ? "our courier partner" : order.CourierName;
+        var tracking = string.IsNullOrWhiteSpace(order.TrackingNumber) ? "will be shared soon" : order.TrackingNumber;
+
+        await SendTemplatedSmsAsync(user.Phone, "OrderShipped",
+            new[] { order.OrderNumber, courier, tracking }, order.Id);
+    }
+
+    /// <summary>
+    /// SMS-only - sent from AdminOrdersController the moment an order's status flips to
+    /// DELIVERED. Matches "AuthFit_Order_Delivered": "Hi {#alp#}, your order {#alp#} has
+    /// been delivered. We hope you love it! ..." - variables are name, order number.
+    /// Same FlowId caveat as SendOrderShippedAsync above.
+    /// </summary>
+    public async Task SendOrderDeliveredAsync(Order order, AppUser user)
+    {
+        var name = string.IsNullOrWhiteSpace(user.FullName) ? "Customer" : user.FullName.Trim();
+        if (name.Length > 30) name = name[..30];
+
+        await SendTemplatedSmsAsync(user.Phone, "OrderDelivered",
+            new[] { name, order.OrderNumber }, order.Id);
+    }
+
+    /// <summary>
+    /// SMS-only - sent from AdminOrdersController the moment an order's status flips to
+    /// CANCELLED. Matches "AuthFit_Order_Cancelled": "Hi {#alp#}, your order {#alp#} has been
+    /// cancelled. If you have already paid, the refund will be processed within 5-7 working
+    /// days. ..." - variables are name, order number. Same FlowId caveat as the others.
+    /// </summary>
+    public async Task SendOrderCancelledAsync(Order order, AppUser user)
+    {
+        var name = string.IsNullOrWhiteSpace(user.FullName) ? "Customer" : user.FullName.Trim();
+        if (name.Length > 30) name = name[..30];
+
+        await SendTemplatedSmsAsync(user.Phone, "OrderCancelled",
+            new[] { name, order.OrderNumber }, order.Id);
+    }
+
+    /// <summary>
+    /// SMS-only - sent from AdminReturnsController.IssueRefund only after Razorpay's Refund
+    /// API has actually confirmed the refund (never before). Matches
+    /// "AuthFit_Refund_Processed": "Hi {#alp#}, a refund of Rs.{#num#} for order {#alp#} has
+    /// been processed to your original payment method. It may take 5-7 working days to
+    /// reflect. ..." - variables are name, amount, order number, in that order. "amount" is
+    /// the real amount Razorpay just refunded, not one admin typed by hand.
+    /// </summary>
+    public async Task SendRefundProcessedAsync(Order order, AppUser user, decimal amount)
+    {
+        var name = string.IsNullOrWhiteSpace(user.FullName) ? "Customer" : user.FullName.Trim();
+        if (name.Length > 30) name = name[..30];
+
+        await SendTemplatedSmsAsync(user.Phone, "RefundProcessed",
+            new[] { name, amount.ToString("F2"), order.OrderNumber }, order.Id);
+    }
+
+    /// <summary>
+    /// SMS-only - sent from AdminReturnsController.TrySchedulePickupAsync once Shiprocket has
+    /// actually confirmed the reverse-pickup shipment (never before, and never on a failed
+    /// attempt). Matches the Airtel-DLT-registered "AuthFit_Return_Pickup_Scheduled" template
+    /// exactly: "Hi {#var#}, return pickup for order {#var#} is scheduled on {#var#}. Please
+    /// keep the item packed with tags intact. - THE AUTH FIT" - variables are name, order
+    /// number, pickup date (IST, day-month-year) - no courier/AWB in this template. Needs
+    /// Sms:Templates:ReturnPickupScheduled:FlowId set to the real MSG91 flow id once that
+    /// template is added there (still a placeholder as of this writing - see appsettings.json).
+    /// </summary>
+    public async Task SendReturnPickupScheduledAsync(ReturnRequest returnRequest, Order order, AppUser user)
+    {
+        var name = string.IsNullOrWhiteSpace(user.FullName) ? "Customer" : user.FullName.Trim();
+        if (name.Length > 30) name = name[..30];
+
+        var scheduledAt = returnRequest.PickupScheduledAt ?? DateTime.UtcNow;
+        var istDate = TimeZoneInfo.ConvertTimeFromUtc(scheduledAt, TimeZoneInfo.FindSystemTimeZoneById("Asia/Kolkata"));
+        var pickupDate = istDate.ToString("dd-MM-yyyy");
+
+        await SendTemplatedSmsAsync(user.Phone, "ReturnPickupScheduled",
+            new[] { name, order.OrderNumber, pickupDate }, order.Id);
+    }
+
+    /// <summary>
+    /// Email-only for now (SMS needs a DLT-registered "BackInStock" template + real FlowId in
+    /// Sms:Templates:BackInStock - see appsettings.json.example; SendTemplatedSmsAsync below
+    /// safely no-ops to a log line until that's configured, same as every other template was
+    /// before its FlowId was filled in). Queries StockAlerts directly rather than taking a
+    /// list from the caller, so every call site (stock adjustment, direct edit) triggers the
+    /// exact same logic with no risk of drifting apart.
+    /// </summary>
+    public async Task NotifyBackInStockAsync(Guid variantId)
+    {
+        var alerts = await _db.StockAlerts.Where(a => a.VariantId == variantId && a.NotifiedAt == null).ToListAsync();
+        if (alerts.Count == 0) return;
+
+        var variant = await _db.ProductVariants.Include(v => v.Product).Include(v => v.SizeLookup).Include(v => v.ColorLookup)
+            .FirstOrDefaultAsync(v => v.Id == variantId);
+        if (variant?.Product is null) return;
+
+        var userIds = alerts.Select(a => a.UserId).ToList();
+        var users = await _db.Users.Where(u => userIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u);
+
+        var variantLabel = string.Join(" / ", new[] { variant.SizeLookup?.Label, variant.ColorLookup?.Label }
+            .Where(s => !string.IsNullOrWhiteSpace(s)));
+        var productUrl = $"{_config["PublicBaseUrl"]}/product/{variant.Product.Slug}";
+
+        foreach (var alert in alerts)
+        {
+            if (users.TryGetValue(alert.UserId, out var user) && !string.IsNullOrWhiteSpace(user.Email))
+            {
+                var subject = $"Back in stock: {variant.Product.Name} | The Auth Fit";
+                var suffix = variantLabel.Length > 0 ? $" ({variantLabel})" : "";
+                var body = $"Hi {user.FullName ?? "there"},\n\nGood news - {variant.Product.Name}{suffix} is back in stock. " +
+                           $"Grab it before it sells out again: {productUrl}\n\nThe Auth Fit";
+                try { await SendEmailAsync(user.Email, subject, body); } catch { /* already logged by SendEmailAsync */ }
+            }
+            alert.NotifiedAt = DateTime.UtcNow;
+        }
+        await _db.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// Email-only for now, same DLT caveat as NotifyBackInStockAsync ("AbandonedCart" template).
+    /// The link drops straight into the cart rather than a generic homepage link, since the
+    /// whole point is getting them back to exactly what they left behind.
+    /// </summary>
+    public async Task SendAbandonedCartReminderAsync(Cart cart, AppUser user)
+    {
+        if (string.IsNullOrWhiteSpace(user.Email)) return;
+
+        var cartUrl = $"{_config["PublicBaseUrl"]}/cart";
+        var subject = "You left something in your bag | The Auth Fit";
+        var body = $"Hi {user.FullName ?? "there"},\n\nYou still have items waiting in your bag. " +
+                   $"Come back and finish checking out before they sell out: {cartUrl}\n\nThe Auth Fit";
+        try { await SendEmailAsync(user.Email, subject, body); } catch { /* already logged by SendEmailAsync */ }
     }
 
     private async Task Log(Guid? orderId, string channel, string recipient, string status)

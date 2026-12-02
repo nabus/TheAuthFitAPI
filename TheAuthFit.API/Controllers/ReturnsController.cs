@@ -2,6 +2,9 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.Formats.Jpeg;
+using SixLabors.ImageSharp.Processing;
 using TheAuthFit.API.Data;
 using TheAuthFit.API.DTOs;
 using TheAuthFit.API.Models;
@@ -19,8 +22,21 @@ namespace TheAuthFit.API.Controllers;
 [Authorize(Policy = "CustomerOnly")]
 public class ReturnsController : ControllerBase
 {
+    private const int MaxPhotosPerRequest = 4;
+    private const long MaxPhotoSizeBytes = 8 * 1024 * 1024; // 8 MB
+    private const int MaxPhotoDimensionPx = 1600; // long edge - these are evidence photos, not product catalog images
+    private static readonly HashSet<string> AllowedPhotoExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".jpg", ".jpeg", ".png", ".webp"
+    };
+
     private readonly ApplicationDbContext _db;
-    public ReturnsController(ApplicationDbContext db) => _db = db;
+    private readonly IWebHostEnvironment _env;
+    private readonly IConfiguration _config;
+    public ReturnsController(ApplicationDbContext db, IWebHostEnvironment env, IConfiguration config)
+    {
+        _db = db; _env = env; _config = config;
+    }
 
     private Guid CurrentUserId => Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
@@ -63,7 +79,10 @@ public class ReturnsController : ControllerBase
         if (alreadyExists)
             return BadRequest(new { message = "A return request already exists for this item." });
 
-        var validReasons = new[] { "FAULTY", "WRONG_ITEM", "WRONG_SIZE", "NOT_AS_DESCRIBED", "CHANGED_MIND", "OTHER" };
+        // NOT_AS_DESCRIBED and CHANGED_MIND were dropped from the reason list (removed from
+        // the dropdown too) - still accepted nowhere, but existing historic requests created
+        // with those values are untouched and still display correctly in the admin grid.
+        var validReasons = new[] { "FAULTY", "WRONG_ITEM", "WRONG_SIZE", "OTHER" };
         if (!validReasons.Contains(req.Reason))
             return BadRequest(new { message = "Invalid reason." });
 
@@ -82,6 +101,82 @@ public class ReturnsController : ControllerBase
         return Ok(new { returnRequest.Id, message = "Your return request has been submitted." });
     }
 
+    /// <summary>
+    /// Photo evidence for a return request (e.g. a faulty/damaged item, or proof the wrong
+    /// size/color arrived) - uploaded after Create(), against the request's own id, so admin
+    /// can see exactly what the shopper is describing instead of relying on text alone. Resized
+    /// down (never up) to a 1600px long edge and re-encoded as JPEG - these are evidence
+    /// photos, not product catalog images, so no multi-crop treatment like AdminUploadsController.
+    /// </summary>
+    [HttpPost("{id:guid}/photos")]
+    [RequestSizeLimit(MaxPhotoSizeBytes)]
+    public async Task<IActionResult> UploadPhoto(Guid id, IFormFile file)
+    {
+        var returnRequest = await _db.ReturnRequests.Include(r => r.Photos)
+            .FirstOrDefaultAsync(r => r.Id == id && r.UserId == CurrentUserId);
+        if (returnRequest is null) return NotFound();
+
+        if (returnRequest.Photos.Count >= MaxPhotosPerRequest)
+            return BadRequest(new { message = $"You can attach up to {MaxPhotosPerRequest} photos." });
+
+        if (file is null || file.Length == 0)
+            return BadRequest(new { message = "No file was uploaded." });
+        if (file.Length > MaxPhotoSizeBytes)
+            return BadRequest(new { message = "Photo must be 8 MB or smaller." });
+
+        var extension = Path.GetExtension(file.FileName);
+        if (!AllowedPhotoExtensions.Contains(extension))
+            return BadRequest(new { message = "Only JPG, PNG, or WEBP images are allowed." });
+
+        Image original;
+        try
+        {
+            using var inputStream = file.OpenReadStream();
+            original = await Image.LoadAsync(inputStream);
+        }
+        catch (UnknownImageFormatException)
+        {
+            return BadRequest(new { message = "That file isn't a readable image - it may be corrupted or not actually a photo." });
+        }
+
+        using (original)
+        {
+            if (original.Width > MaxPhotoDimensionPx || original.Height > MaxPhotoDimensionPx)
+            {
+                original.Mutate(ctx => ctx.Resize(new ResizeOptions
+                {
+                    Mode = ResizeMode.Max, // scales down to fit within bounds, keeps aspect ratio, never crops evidence out
+                    Size = new Size(MaxPhotoDimensionPx, MaxPhotoDimensionPx)
+                }));
+            }
+
+            var webRoot = _env.WebRootPath ?? Path.Combine(_env.ContentRootPath, "wwwroot");
+            var uploadDir = Path.Combine(webRoot, "uploads", "returns", id.ToString());
+            Directory.CreateDirectory(uploadDir);
+
+            var photoId = Guid.NewGuid();
+            var fileName = $"{photoId}.jpg";
+            await original.SaveAsJpegAsync(Path.Combine(uploadDir, fileName), new JpegEncoder { Quality = 85 });
+
+            var publicBaseUrl = _config["PublicBaseUrl"];
+            var baseUrl = string.IsNullOrWhiteSpace(publicBaseUrl)
+                ? $"{Request.Scheme}://{Request.Host}"
+                : publicBaseUrl.TrimEnd('/');
+            var url = $"{baseUrl}/uploads/returns/{id}/{fileName}";
+
+            _db.ReturnRequestPhotos.Add(new ReturnRequestPhoto
+            {
+                Id = photoId,
+                ReturnRequestId = id,
+                Url = url,
+                SortOrder = returnRequest.Photos.Count
+            });
+            await _db.SaveChangesAsync();
+
+            return Ok(new { url });
+        }
+    }
+
     [HttpGet("my")]
     public async Task<IActionResult> My()
     {
@@ -90,12 +185,15 @@ public class ReturnsController : ControllerBase
         var requests = await _db.ReturnRequests
             .Include(r => r.OrderItem)
             .Include(r => r.Order)
+            .Include(r => r.Photos)
             .Where(r => r.UserId == userId)
             .OrderByDescending(r => r.CreatedAt)
             .Select(r => new ReturnRequestDto(
                 r.Id, r.Order!.OrderNumber, r.OrderItem!.ProductNameSnapshot,
                 r.OrderItem.SizeSnapshot, r.OrderItem.ColorSnapshot,
-                r.Reason, r.Description, r.Status, r.CreatedAt))
+                r.Reason, r.Description, r.Status, r.CreatedAt,
+                r.Photos.OrderBy(p => p.SortOrder).Select(p => p.Url).ToList(),
+                r.PickupStatus, r.PickupAwbCode, r.PickupCourierName, r.PickupScheduledAt))
             .ToListAsync();
 
         return Ok(requests);

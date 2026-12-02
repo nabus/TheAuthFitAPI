@@ -9,6 +9,7 @@ public interface IPaymentService
     Task<(string razorpayOrderId, string keyId)> CreateOrderAsync(decimal amountInRupees, string receiptId);
     bool VerifySignature(string razorpayOrderId, string razorpayPaymentId, string razorpaySignature);
     bool VerifyWebhookSignature(string payloadJson, string signatureHeader);
+    Task<string> RefundPaymentAsync(string razorpayPaymentId, decimal amountInRupees, string notes);
 }
 
 /// <summary>
@@ -69,6 +70,38 @@ public class RazorpayService : IPaymentService
         var payload = $"{razorpayOrderId}|{razorpayPaymentId}";
         var expected = ComputeHmac(payload, secret);
         return SlowEquals(expected, razorpaySignature);
+    }
+
+    /// <summary>
+    /// Issues a real (partial or full) refund against an already-captured payment, via
+    /// Razorpay's /v1/payments/{id}/refund. Used for per-item return refunds - amountInRupees
+    /// is deliberately the single item's price, not the whole order, so refunding one
+    /// returned item out of a multi-item order leaves the rest of the payment untouched.
+    /// With Razorpay:KeyId set to a rzp_test_* key (as configured in appsettings.json right
+    /// now), this hits Razorpay's test environment - no real money moves, same as the
+    /// checkout flow itself.
+    /// </summary>
+    public async Task<string> RefundPaymentAsync(string razorpayPaymentId, decimal amountInRupees, string notes)
+    {
+        var payload = new
+        {
+            amount = (int)Math.Round(amountInRupees * 100), // paise
+            notes = new { reason = notes }
+        };
+
+        var req = new HttpRequestMessage(HttpMethod.Post, $"https://api.razorpay.com/v1/payments/{razorpayPaymentId}/refund")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+        };
+
+        var resp = await _http.SendAsync(req);
+        var body = await resp.Content.ReadAsStringAsync();
+        if (!resp.IsSuccessStatusCode)
+            throw new InvalidOperationException($"Razorpay refund failed ({(int)resp.StatusCode}): {body}");
+
+        var json = JsonSerializer.Deserialize<JsonElement>(body);
+        return json.GetProperty("id").GetString()
+            ?? throw new InvalidOperationException($"Razorpay refund succeeded but returned no refund id: {body}");
     }
 
     /// <summary>Verifies the X-Razorpay-Signature header on incoming webhook calls.</summary>

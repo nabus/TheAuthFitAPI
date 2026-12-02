@@ -1,3 +1,5 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TheAuthFit.API.Data;
@@ -17,6 +19,26 @@ public class CartController : ControllerBase
 {
     private readonly ApplicationDbContext _db;
     public CartController(ApplicationDbContext db) => _db = db;
+
+    /// <summary>
+    /// Called by the frontend right after a successful login (AuthService.login), so a cart
+    /// that started anonymous gets a known owner - without this, AbandonedCartReminderService
+    /// has no email/phone to send a reminder to, since CartController never otherwise learns
+    /// who the shopper is. Safe to call repeatedly / on an already-linked cart.
+    /// </summary>
+    [Authorize(Policy = "CustomerOnly")]
+    [HttpPost("{sessionId}/link")]
+    public async Task<IActionResult> Link(string sessionId)
+    {
+        var cart = await GetOrCreateCart(sessionId);
+        var userId = Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        if (cart.UserId != userId)
+        {
+            cart.UserId = userId;
+            await _db.SaveChangesAsync();
+        }
+        return Ok();
+    }
 
     [HttpGet("{sessionId}")]
     public async Task<IActionResult> Get(string sessionId)
@@ -40,6 +62,7 @@ public class CartController : ControllerBase
             _db.CartItems.Add(new CartItem { CartId = cart.Id, VariantId = req.VariantId, Quantity = req.Quantity });
 
         cart.UpdatedAt = DateTime.UtcNow;
+        cart.ReminderSentAt = null; // contents changed - re-arm the abandoned-cart reminder
         await _db.SaveChangesAsync();
         return Ok(await BuildSummary(cart));
     }
@@ -51,9 +74,11 @@ public class CartController : ControllerBase
         if (item is null) return NotFound();
         if (quantity <= 0) _db.CartItems.Remove(item);
         else item.Quantity = quantity;
-        await _db.SaveChangesAsync();
 
         var cart = await GetOrCreateCart(sessionId);
+        cart.UpdatedAt = DateTime.UtcNow;
+        cart.ReminderSentAt = null;
+        await _db.SaveChangesAsync();
         return Ok(await BuildSummary(cart));
     }
 
@@ -62,9 +87,11 @@ public class CartController : ControllerBase
     {
         var item = await _db.CartItems.FindAsync(cartItemId);
         if (item != null) _db.CartItems.Remove(item);
-        await _db.SaveChangesAsync();
 
         var cart = await GetOrCreateCart(sessionId);
+        cart.UpdatedAt = DateTime.UtcNow;
+        cart.ReminderSentAt = null;
+        await _db.SaveChangesAsync();
         return Ok(await BuildSummary(cart));
     }
 

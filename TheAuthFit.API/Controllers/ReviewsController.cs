@@ -2,12 +2,14 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.Formats.Jpeg;
 using SixLabors.ImageSharp.Processing;
 using TheAuthFit.API.Data;
 using TheAuthFit.API.DTOs;
 using TheAuthFit.API.Models;
+using TheAuthFit.API.Services;
 
 namespace TheAuthFit.API.Controllers;
 
@@ -30,10 +32,11 @@ public class ReviewsController : ControllerBase
     private readonly ApplicationDbContext _db;
     private readonly IConfiguration _config;
     private readonly IWebHostEnvironment _env;
+    private readonly IMemoryCache _cache;
 
-    public ReviewsController(ApplicationDbContext db, IConfiguration config, IWebHostEnvironment env)
+    public ReviewsController(ApplicationDbContext db, IConfiguration config, IWebHostEnvironment env, IMemoryCache cache)
     {
-        _db = db; _config = config; _env = env;
+        _db = db; _config = config; _env = env; _cache = cache;
     }
 
     private Guid CurrentUserId => Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
@@ -179,6 +182,12 @@ public class ReviewsController : ControllerBase
 
         await _db.SaveChangesAsync();
 
+        // A new/changed star rating moves the product's catalogue-wide average, which
+        // ProductsController caches for the shop-page rating pill - evict it now so the next
+        // product-list request recomputes rather than serving the pre-review average for up
+        // to the cache's TTL.
+        _cache.Remove(ProductAggregateCacheKeys.RatingStats);
+
         var user = await _db.Users.FindAsync(userId);
         return Ok(new ReviewDto(review.Id, review.Rating, review.Comment, review.CreatedAt, DisplayName(user?.FullName),
             newImages.Select(i => new ReviewImageDto(i.ImageUrl, i.ThumbUrl)).ToList()));
@@ -194,6 +203,7 @@ public class ReviewsController : ControllerBase
         if (review is null) return NotFound();
         _db.ProductReviews.Remove(review);
         await _db.SaveChangesAsync();
+        _cache.Remove(ProductAggregateCacheKeys.RatingStats);
         return NoContent();
     }
 
