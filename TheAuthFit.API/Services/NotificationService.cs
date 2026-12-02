@@ -64,8 +64,14 @@ public class NotificationService : INotificationService
             await client.SendMailAsync(mail);
             await Log(null, "EMAIL", to, "SENT");
         }
-        catch
+        catch (Exception ex)
         {
+            // Logged here (clearly tagged as a NotificationService/EMAIL failure, same as the
+            // SMS path below) so an email outage is never confused with a payment failure in
+            // the admin error log - it's a separate, non-critical channel. Still rethrown so
+            // callers that want to react to it can, but every caller of SendEmailAsync already
+            // wraps this in its own try/catch rather than letting it escape further.
+            _logger.LogError(ex, "Email to {To} failed to send", to);
             await Log(null, "EMAIL", to, "FAILED");
             throw;
         }
@@ -161,9 +167,16 @@ public class NotificationService : INotificationService
         var body = $"Hi {user.FullName ?? "there"},\n\nYour order {order.OrderNumber} for INR {order.TotalAmount} " +
                    $"has been confirmed and is being processed. Thank you for shopping with The Auth Fit.";
 
-        // Email is optional - only send if the shopper provided one at signup.
+        // Email is optional - only send if the shopper provided one at signup. SendEmailAsync
+        // rethrows on failure (so other callers can tell it didn't go out), but email and SMS
+        // here are two independent channels - a broken/misconfigured mailbox must never stop
+        // the SMS below from being attempted. Already logged inside SendEmailAsync, so this
+        // catch just needs to stop the exception here rather than log it again.
         if (!string.IsNullOrWhiteSpace(user.Email))
-            await SendEmailAsync(user.Email, subject, body);
+        {
+            try { await SendEmailAsync(user.Email, subject, body); }
+            catch { /* already logged by SendEmailAsync */ }
+        }
 
         // Values map to the DLT template, in order:
         //   "Hi {#var#}, your order {#var#} of Rs. {#var#} has been confirmed. ..."
