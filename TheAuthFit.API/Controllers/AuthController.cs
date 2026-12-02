@@ -38,8 +38,15 @@ public class AuthController : ControllerBase
         if (string.IsNullOrWhiteSpace(req.Target))
             return BadRequest("Phone number is required.");
 
-        await _otp.GenerateAndSendAsync(req.Target, req.Channel, req.Purpose);
-        return Ok(new { message = $"OTP sent via {req.Channel}." });
+        try
+        {
+            await _otp.GenerateAndSendAsync(req.Target, req.Channel, req.Purpose);
+            return Ok(new { message = $"OTP sent via {req.Channel}." });
+        }
+        catch (OtpCooldownException ex)
+        {
+            return StatusCode(429, new { message = ex.Message, secondsRemaining = ex.SecondsRemaining });
+        }
     }
 
     /// <summary>Verify the phone OTP. Returns a proof token the frontend must hand to /login .</summary>

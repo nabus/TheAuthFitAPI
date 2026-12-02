@@ -10,6 +10,19 @@ public interface IOtpService
     Task<bool> VerifyAsync(string target, string purpose, string code);
 }
 
+/// <summary>Thrown when a resend is requested before Otp:ResendCooldownSeconds has elapsed since
+/// the last code for the same target+purpose - stops a shopper (or a bug/double-click) from
+/// hammering the SMS gateway with repeat sends for one number.</summary>
+public class OtpCooldownException : Exception
+{
+    public int SecondsRemaining { get; }
+    public OtpCooldownException(int secondsRemaining)
+        : base($"Please wait {secondsRemaining}s before requesting another code.")
+    {
+        SecondsRemaining = secondsRemaining;
+    }
+}
+
 /// <summary>
 /// Generates OTPs, stores only a bcrypt hash (never the plaintext code) and dispatches
 /// via email or SMS (DLT template via MSG91) through INotificationService. Purpose examples: LOGIN,
@@ -32,6 +45,18 @@ public class OtpService : IOtpService
     {
         var digits = _config.GetValue<int>("Otp:LengthDigits", 6);
         var expiryMinutes = _config.GetValue<int>("Otp:ExpiryMinutes", 5);
+        var cooldownSeconds = _config.GetValue<int>("Otp:ResendCooldownSeconds", 30);
+
+        var last = await _db.OtpRequests
+            .Where(o => o.Target == target && o.Purpose == purpose)
+            .OrderByDescending(o => o.CreatedAt)
+            .FirstOrDefaultAsync();
+        if (last != null)
+        {
+            var elapsed = (DateTime.UtcNow - last.CreatedAt).TotalSeconds;
+            if (elapsed < cooldownSeconds)
+                throw new OtpCooldownException((int)Math.Ceiling(cooldownSeconds - elapsed));
+        }
 
         var code = RandomNumericCode(digits);
         var entity = new OtpRequest

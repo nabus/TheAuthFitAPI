@@ -175,11 +175,23 @@ public class ProductsController : ControllerBase
             .Select(p => new
             {
                 p.Id, p.Name, p.Slug,
-                PrimaryImageUrl = p.Images.Where(i => i.IsPrimary).OrderBy(i => i.SortOrder).Select(i => i.CardUrl).FirstOrDefault()
+                // When a color filter is active, show the image for one of the filtered colors
+                // (if the product has one) instead of the product's default primary image -
+                // otherwise a shopper filtering for White could still see a Black card here,
+                // which reads as if the color filter did nothing.
+                PrimaryImageUrl = (colorIds.Length > 0
+                        ? p.Images.Where(i => i.ColorLookupId != null && colorIds.Contains(i.ColorLookupId.Value))
+                            .OrderByDescending(i => i.IsPrimary).ThenBy(i => i.SortOrder).Select(i => i.CardUrl).FirstOrDefault()
+                        : null)
+                    ?? p.Images.Where(i => i.IsPrimary).OrderBy(i => i.SortOrder).Select(i => i.CardUrl).FirstOrDefault()
                     ?? p.Images.OrderBy(i => i.SortOrder).Select(i => i.CardUrl).FirstOrDefault(),
                 // Same ordering as PrimaryImageUrl above, so this always resolves to the color
                 // tagged on that exact same image row - never a different, coincidentally-first one.
-                PrimaryColorLookupId = p.Images.Where(i => i.IsPrimary).OrderBy(i => i.SortOrder).Select(i => i.ColorLookupId).FirstOrDefault()
+                PrimaryColorLookupId = (colorIds.Length > 0
+                        ? p.Images.Where(i => i.ColorLookupId != null && colorIds.Contains(i.ColorLookupId.Value))
+                            .OrderByDescending(i => i.IsPrimary).ThenBy(i => i.SortOrder).Select(i => (int?)i.ColorLookupId).FirstOrDefault()
+                        : null)
+                    ?? p.Images.Where(i => i.IsPrimary).OrderBy(i => i.SortOrder).Select(i => i.ColorLookupId).FirstOrDefault()
                     ?? p.Images.OrderBy(i => i.SortOrder).Select(i => i.ColorLookupId).FirstOrDefault(),
                 p.BasePrice, p.DiscountPrice, BrandName = p.Brand != null ? p.Brand.Name : null,
                 InStock = p.Variants.Any(v => v.IsActive && v.StockQty > 0),

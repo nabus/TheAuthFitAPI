@@ -101,7 +101,7 @@
 
   "Referrals": {
     "BankEncryptionKey": "REPLACE_WITH_32_RANDOM_BYTES_BASE64 (openssl rand -base64 32)",
-    "StorefrontBaseUrl": "https://localhost:4200"
+    "StorefrontBaseUrl": "REPLACE_WITH_YOUR_PRODUCTION_DOMAIN (e.g. https://theauthfit.com) - do NOT leave as localhost, this is what shoppers see in their referral link"
   },
   "Shiprocket": {
     "ApiEmail": "REPLACE_ME",

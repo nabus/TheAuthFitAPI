@@ -59,7 +59,9 @@ public class ReferralsController : ControllerBase
         var totalEarned = rows.Where(r => r.Status == "PAID").Sum(r => r.CommissionAmount);
         var pending = rows.Where(r => r.Status == "PENDING").Sum(r => r.CommissionAmount);
 
-        var baseUrl = _config["Referrals:StorefrontBaseUrl"]?.TrimEnd('/') ?? "";
+        // Referrals:StorefrontBaseUrl should be set to the real storefront domain in production.
+        // Falls back to PublicBaseUrl if it's missing so we never silently hand out a relative link.
+        var baseUrl = (_config["Referrals:StorefrontBaseUrl"] ?? _config["PublicBaseUrl"])?.TrimEnd('/') ?? "";
         var shareUrl = $"{baseUrl}/shop?ref={user.ReferralCode}";
 
         return Ok(new ReferralSummaryDto(user.ReferralCode!, shareUrl, bankDto, totalEarned, pending, orderDtos));

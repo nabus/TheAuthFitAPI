@@ -166,6 +166,26 @@ public class OrdersController : ControllerBase
         var cart = await CartWithItems().FirstOrDefaultAsync(c => c.SessionId == sessionId);
         if (cart is null || cart.Items.Count == 0) return BadRequest("Cart is empty.");
 
+        // Referral code, validated up front just like a coupon code is - an unknown code or
+        // the shopper's own code rejects checkout with a clear message instead of silently
+        // being accepted and only quietly failing to earn a commission later. (The *qualifying*
+        // checks - minimum order value, already-recorded, etc. - still happen later in
+        // CreateReferralCommissionIfApplicable, since those aren't about the code being wrong.)
+        string? referralCode = null;
+        if (!string.IsNullOrWhiteSpace(req.ReferralCode))
+        {
+            referralCode = req.ReferralCode.Trim().ToUpperInvariant();
+            var referrer = await _db.Users.FirstOrDefaultAsync(u => u.ReferralCode == referralCode);
+            if (referrer is null) return BadRequest("Referral code is invalid.");
+
+            var isSelfReferral = referrer.Id == userId
+                || (!string.IsNullOrWhiteSpace(currentUser.Phone) && !string.IsNullOrWhiteSpace(referrer.Phone)
+                    && string.Equals(currentUser.Phone, referrer.Phone, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrWhiteSpace(currentUser.Email) && !string.IsNullOrWhiteSpace(referrer.Email)
+                    && string.Equals(currentUser.Email, referrer.Email, StringComparison.OrdinalIgnoreCase));
+            if (isSelfReferral) return BadRequest("You can't use your own referral code.");
+        }
+
         foreach (var item in cart.Items)
             if (item.Variant!.StockQty < item.Quantity)
                 return BadRequest($"Insufficient stock for {item.Variant.Product!.Name}.");
@@ -214,8 +234,8 @@ public class OrdersController : ControllerBase
         order.TotalAmount = p.Total;
         order.PaymentStatus = "PENDING";
         // Refer & Earn: just remembered here: the commission itself is only created once
-        // payment actually succeeds, in VerifyPayment below.
-        order.ReferralCode = string.IsNullOrWhiteSpace(req.ReferralCode) ? null : req.ReferralCode.Trim().ToUpperInvariant();
+        // payment actually succeeds, in VerifyPayment below. Already validated above.
+        order.ReferralCode = referralCode;
         await _db.SaveChangesAsync();
 
         var (rzpOrderId, keyId) = await _payments.CreateOrderAsync(p.Total, order.OrderNumber);
