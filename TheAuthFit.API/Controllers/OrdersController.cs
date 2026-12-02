@@ -255,11 +255,31 @@ public class OrdersController : ControllerBase
         }
 
         await _db.SaveChangesAsync();
-        await CreateReferralCommissionIfApplicable(order);
 
-        var user = await _db.Users.FindAsync(order.UserId);
-        if (user != null)
-            await _notifications.SendOrderConfirmationAsync(order, user);
+        // Everything below is a follow-up side effect, not the payment confirmation itself.
+        // The order is already correctly saved as PAID above, so a bug or outage here (e.g.
+        // SMTP/SMS misconfiguration) must never turn an already-successful payment into a
+        // user-facing "verification failed" error. We log it so it's still visible in the
+        // admin error log, but we don't let it fail the response to the customer.
+        try
+        {
+            await CreateReferralCommissionIfApplicable(order);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to create referral commission for order {OrderNumber}", order.OrderNumber);
+        }
+
+        try
+        {
+            var user = await _db.Users.FindAsync(order.UserId);
+            if (user != null)
+                await _notifications.SendOrderConfirmationAsync(order, user);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to send order confirmation for order {OrderNumber}", order.OrderNumber);
+        }
 
         return Ok(new { message = "Payment verified, order confirmed.", order.OrderNumber });
     }
