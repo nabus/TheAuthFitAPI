@@ -38,6 +38,10 @@ public class OrdersController : ControllerBase
 
     private Guid CurrentUserId => Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
+    // Tax is informational only now (GST portion already baked into each product's price - see
+    // product.GstPercent) - it is never added on top of Subtotal. Shipping is always free, kept
+    // as its own field (always 0) rather than removed so the Order table/frontend/invoice don't
+    // need a separate "no shipping" code path.
     private record Pricing(decimal Subtotal, decimal Discount, decimal Shipping, decimal Tax, decimal Total, Coupon? Coupon,
         bool FirstOrderApplied = false);
 
@@ -48,11 +52,26 @@ public class OrdersController : ControllerBase
     private Task<bool> IsFirstTimeBuyer(Guid userId) =>
         _db.Orders.AllAsync(o => o.UserId != userId || o.PaymentStatus != "SUCCESS");
 
-    /// <summary>Single source of truth for order pricing, used by both the quote and checkout.</summary>
+    /// <summary>
+    /// Single source of truth for order pricing, used by both the quote and checkout.
+    /// Product prices (BasePrice/DiscountPrice/PriceOverride) are GST-inclusive, so GST is never
+    /// added on top of Subtotal - Tax here is just the GST portion already included in Subtotal,
+    /// backed out per line item from that product's own GstPercent, purely so the checkout page
+    /// and invoice can show "GST (included): Rs. X" as a breakdown. Shipping is always free.
+    /// </summary>
     private async Task<(Pricing? pricing, string? error)> ComputePricing(Cart cart, string? couponCode, Guid userId)
     {
         var subtotal = cart.Items.Sum(i =>
             (i.Variant!.PriceOverride ?? i.Variant.Product!.DiscountPrice ?? i.Variant.Product.BasePrice) * i.Quantity);
+
+        // inclusivePrice * gstPercent / (100 + gstPercent) backs out the tax portion of a
+        // GST-inclusive price - e.g. Rs. 105 at 5% GST means Rs. 5 of that is tax.
+        var gstIncluded = cart.Items.Sum(i =>
+        {
+            var lineTotal = (i.Variant!.PriceOverride ?? i.Variant.Product!.DiscountPrice ?? i.Variant.Product.BasePrice) * i.Quantity;
+            var gstPercent = i.Variant.Product.GstPercent;
+            return Math.Round(lineTotal * gstPercent / (100 + gstPercent), 2);
+        });
 
         decimal discount = 0;
         Coupon? coupon = null;
@@ -78,10 +97,12 @@ public class OrdersController : ControllerBase
             }
         }
 
-        var shippingFee = subtotal >= 999 ? 0 : 79;
-        var taxable = subtotal - discount;
-        var tax = Math.Round(taxable * 0.05m, 2); // simplified flat 5% GST; use per-item gst_percent for production
-        return (new Pricing(subtotal, discount, shippingFee, tax, taxable + tax + shippingFee, coupon,
+        // Shipping is always free - no threshold anymore, just a flat 0. GST is NOT added here:
+        // it's already inside subtotal (see gstIncluded above), so the total is just subtotal
+        // minus discount.
+        const decimal shippingFee = 0;
+        var total = subtotal - discount + shippingFee;
+        return (new Pricing(subtotal, discount, shippingFee, gstIncluded, total, coupon,
             firstOrderApplied), null);
     }
 
@@ -129,6 +150,16 @@ public class OrdersController : ControllerBase
     public async Task<IActionResult> Checkout(string sessionId, CheckoutRequest req)
     {
         var userId = CurrentUserId;
+
+        // A login JWT stays valid for its own lifetime even if an admin blacklists the account
+        // afterwards, so this is checked fresh against the DB on every checkout rather than
+        // trusting the token alone. DEACTIVATED is not checked here - that status only blocks
+        // signing back in (AuthController.Login); it doesn't log an already-signed-in user out
+        // mid-session. BLACKLISTED is the hard stop, so it's blocked here too.
+        var currentUser = await _db.Users.FindAsync(userId);
+        if (currentUser is null || currentUser.Status == "BLACKLISTED")
+            return StatusCode(403, new { message = "This account is not permitted to place orders. Please contact support." });
+
         var address = await _db.UserAddresses.FirstOrDefaultAsync(a => a.Id == req.AddressId && a.UserId == userId);
         if (address is null) return BadRequest("Shipping address not found for this account.");
 

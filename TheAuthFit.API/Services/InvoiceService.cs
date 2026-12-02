@@ -122,8 +122,11 @@ public class InvoiceService : IInvoiceService
                     {
                         c.Item().Text($"Subtotal: Rs. {order.Subtotal:F2}");
                         if (order.DiscountAmount > 0) c.Item().Text($"Discount: -Rs. {order.DiscountAmount:F2}");
-                        c.Item().Text($"Shipping: Rs. {order.ShippingFee:F2}");
-                        c.Item().Text($"GST: Rs. {order.TaxAmount:F2}");
+                        c.Item().Text($"Shipping: Rs. {order.ShippingFee:F2} (Free)");
+                        // Prices are GST-inclusive - this is the GST portion already counted in
+                        // Subtotal above, shown for the buyer's reference only. It is NOT added
+                        // again below: Total = Subtotal - Discount + Shipping.
+                        c.Item().Text($"(Inclusive of GST: Rs. {order.TaxAmount:F2})").FontSize(9);
                         c.Item().PaddingTop(4).Text($"Total: Rs. {order.TotalAmount:F2}").Bold().FontSize(12);
                         if (!string.IsNullOrWhiteSpace(order.RefundId))
                             c.Item().PaddingTop(4).Text($"Refunded: Rs. {order.RefundedAmount:F2} on {order.RefundedAt:dd MMM yyyy}");

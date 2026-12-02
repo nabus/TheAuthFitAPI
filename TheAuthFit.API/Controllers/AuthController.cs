@@ -67,6 +67,16 @@ public class AuthController : ControllerBase
         var fullName = string.IsNullOrWhiteSpace(req.FullName) ? null : req.FullName.Trim();
         var user = await _db.Users.FirstOrDefaultAsync(u => u.Phone == req.Phone);
 
+        // Checked before anything else - a deactivated/blacklisted shopper is blocked from
+        // signing back in at all, regardless of whether their name/email are already on file.
+        if (user != null && user.Status != "ACTIVE")
+        {
+            var message = user.Status == "BLACKLISTED"
+                ? "This account has been suspended. Please contact support."
+                : "This account has been deactivated. Please contact support.";
+            return StatusCode(403, new { code = $"ACCOUNT_{user.Status}", message });
+        }
+
         // A name is mandatory: orders, delivery and returns all use it. A first-time shopper (or an
         // older account that never gave one) is asked for it and retries with the same verificationToken.
         if (fullName is { Length: < 2 })

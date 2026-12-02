@@ -29,6 +29,15 @@ public record AppLogListItemDto(long Id, DateTime OccurredAt, string Level, stri
 public record AppLogDetailDto(long Id, DateTime OccurredAt, string Level, string Category, string Message,
     string? ExceptionType, string? StackTrace, string? RequestMethod, string? RequestPath);
 
+// ---------- Admin: Users ----------
+public record AdminUserListItemDto(Guid Id, string Phone, string? Email, string? FullName, bool PhoneVerified,
+    bool EmailVerified, DateTime CreatedAt, string Status, string? StatusReason, DateTime? StatusChangedAt,
+    string? StatusChangedBy, int OrderCount, decimal TotalSpent);
+public record AdminUserDetailDto(Guid Id, string Phone, string? Email, string? FullName, string? Gender,
+    bool PhoneVerified, bool EmailVerified, DateTime CreatedAt, string Status, string? StatusReason,
+    DateTime? StatusChangedAt, string? StatusChangedBy, int OrderCount, decimal TotalSpent, string? ReferralCode);
+public record SetUserStatusRequest(string Status, string? Reason); // Status: ACTIVE|DEACTIVATED|BLACKLISTED
+
 // ---------- Admin: top-bar notification icons ----------
 public record AdminNotificationSummaryDto(int NewErrorCount, int LowStockCount, int PendingReturnsCount,
     int PendingRefundsCount, int PayoutsReadyCount);

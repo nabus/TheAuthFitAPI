@@ -131,6 +131,18 @@ public class AppUser
     /// <summary>Refer & Earn: this user's own shareable code (e.g. "RAHUL4821"), generated
     /// lazily the first time they open the Refer & Earn page. Null until then.</summary>
     public string? ReferralCode { get; set; }
+
+    /// <summary>ACTIVE (default) | DEACTIVATED (soft block - reversible, e.g. a requested account
+    /// closure or suspicious-but-unconfirmed activity: blocks login only) | BLACKLISTED (hard
+    /// block - confirmed fraud/abuse: blocks both login and checkout). Changed only from the
+    /// admin Users page - see Controllers/Admin/AdminUsersController.SetStatus.</summary>
+    public string Status { get; set; } = "ACTIVE";
+    /// <summary>Why an admin set the current (non-ACTIVE) status, shown back to other admins so
+    /// the reason isn't lost. Null while Status is ACTIVE.</summary>
+    public string? StatusReason { get; set; }
+    public DateTime? StatusChangedAt { get; set; }
+    /// <summary>Admin username who made the last status change (from the admin JWT's Name claim).</summary>
+    public string? StatusChangedBy { get; set; }
 }
 
 public class UserAddress
