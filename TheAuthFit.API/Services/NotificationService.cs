@@ -163,9 +163,15 @@ public class NotificationService : INotificationService
 
     public async Task SendOrderConfirmationAsync(Order order, AppUser user)
     {
+        // Same PublicBaseUrl config key NotifyBackInStockAsync/SendAbandonedCartReminderAsync
+        // already use below - must be set to the real storefront origin (e.g.
+        // https://theauthfit.com) in appsettings.Production.json on the server, or this link
+        // renders as a bare path with no domain.
+        var orderUrl = $"{_config["PublicBaseUrl"]}/account/orders/{order.Id}";
         var subject = $"Order Confirmed - {order.OrderNumber} | The Auth Fit";
         var body = $"Hi {user.FullName ?? "there"},\n\nYour order {order.OrderNumber} for INR {order.TotalAmount} " +
-                   $"has been confirmed and is being processed. Thank you for shopping with The Auth Fit.";
+                   $"has been confirmed and is being processed. Thank you for shopping with The Auth Fit.\n\n" +
+                   $"View your order: {orderUrl}";
 
         // Email is optional - only send if the shopper provided one at signup. SendEmailAsync
         // rethrows on failure (so other callers can tell it didn't go out), but email and SMS
