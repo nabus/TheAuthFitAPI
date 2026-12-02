@@ -54,4 +54,44 @@ public class StockAlertsController : ControllerBase
         var subscribed = await _db.StockAlerts.AnyAsync(a => a.UserId == CurrentUserId && a.VariantId == variantId);
         return Ok(new { subscribed });
     }
+
+    /// <summary>
+    /// "Notify me" for a size/color combination that has no variant row at all yet (as opposed
+    /// to Subscribe above, which requires one to already exist). Sent once when a matching
+    /// variant is actually added - see NotificationService.NotifyVariantAvailableAsync, called
+    /// from AdminProductsController.Update.
+    /// </summary>
+    [HttpPost("variant-availability")]
+    public async Task<IActionResult> SubscribeVariantAvailability(SubscribeVariantAvailabilityRequest req)
+    {
+        var product = await _db.Products.FindAsync(req.ProductId);
+        if (product is null) return NotFound();
+
+        var existing = await _db.VariantAvailabilityAlerts.FirstOrDefaultAsync(a =>
+            a.UserId == CurrentUserId && a.ProductId == req.ProductId && a.Size == req.Size && a.ColorLookupId == req.ColorLookupId);
+        if (existing is null)
+        {
+            _db.VariantAvailabilityAlerts.Add(new VariantAvailabilityAlert
+            {
+                UserId = CurrentUserId, ProductId = req.ProductId, Size = req.Size, ColorLookupId = req.ColorLookupId
+            });
+        }
+        else
+        {
+            existing.NotifiedAt = null; // re-arm, same reasoning as Subscribe above
+        }
+        await _db.SaveChangesAsync();
+        return Ok();
+    }
+
+    /// <summary>Whether the current user already asked for this exact size/color combination -
+    /// same "We'll notify you" UI purpose as IsSubscribed above.</summary>
+    [HttpGet("variant-availability")]
+    public async Task<IActionResult> IsSubscribedToVariantAvailability(
+        [FromQuery] Guid productId, [FromQuery] string size, [FromQuery] int? colorLookupId)
+    {
+        var subscribed = await _db.VariantAvailabilityAlerts.AnyAsync(a =>
+            a.UserId == CurrentUserId && a.ProductId == productId && a.Size == size && a.ColorLookupId == colorLookupId);
+        return Ok(new { subscribed });
+    }
 }

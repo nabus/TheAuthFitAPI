@@ -35,6 +35,7 @@ public class ApplicationDbContext : DbContext
     public DbSet<ReferralOrder> ReferralOrders => Set<ReferralOrder>();
     public DbSet<WishlistItem> WishlistItems => Set<WishlistItem>();
     public DbSet<StockAlert> StockAlerts => Set<StockAlert>();
+    public DbSet<VariantAvailabilityAlert> VariantAvailabilityAlerts => Set<VariantAvailabilityAlert>();
     public DbSet<ReturnRequestPhoto> ReturnRequestPhotos => Set<ReturnRequestPhoto>();
     public DbSet<AppErrorLog> AppErrorLogs => Set<AppErrorLog>();
 
@@ -113,6 +114,7 @@ public class ApplicationDbContext : DbContext
             .HasIndex(w => new { w.UserId, w.ProductId }).IsUnique();
         b.Entity<StockAlert>().ToTable("stock_alerts")
             .HasIndex(s => new { s.UserId, s.VariantId }).IsUnique();
+        b.Entity<VariantAvailabilityAlert>().ToTable("variant_availability_alerts");
 
         b.Entity<AppErrorLog>().ToTable("app_error_logs")
             .HasIndex(l => l.OccurredAt).IsDescending();

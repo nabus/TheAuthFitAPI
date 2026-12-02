@@ -174,12 +174,27 @@ public class AdminProductsController : ControllerBase
                 });
             }
         }
-        if (newVariants.Count > 0) _db.ProductVariants.AddRange(newVariants);
+        // Resolved before SaveChanges purely to read each new variant's size label (newVariants
+        // only has SizeLookupId at this point, not the loaded SizeLookup navigation) - needed so
+        // NotifyVariantAvailableAsync can match against VariantAvailabilityAlert rows, which
+        // store the plain label rather than the FK (see that entity's own comment for why).
+        var newVariantCombos = new List<(string Size, int? ColorLookupId)>();
+        if (newVariants.Count > 0)
+        {
+            _db.ProductVariants.AddRange(newVariants);
+            var sizeIds = newVariants.Where(v => v.SizeLookupId.HasValue).Select(v => v.SizeLookupId!.Value).Distinct().ToList();
+            var sizeLabels = await _db.LookupValues.Where(l => sizeIds.Contains(l.Id)).ToDictionaryAsync(l => l.Id, l => l.Label);
+            foreach (var v in newVariants)
+                if (v.SizeLookupId.HasValue && sizeLabels.TryGetValue(v.SizeLookupId.Value, out var label))
+                    newVariantCombos.Add((label, v.ColorLookupId));
+        }
 
         await _db.SaveChangesAsync();
 
         foreach (var variantId in backInStockVariantIds)
             await _notifications.NotifyBackInStockAsync(variantId);
+        foreach (var (size, colorId) in newVariantCombos)
+            await _notifications.NotifyVariantAvailableAsync(product.Id, size, colorId);
 
         return NoContent();
     }

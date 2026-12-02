@@ -470,6 +470,30 @@ public class StockAlert
 }
 
 /// <summary>
+/// One (user, product, size, color) subscription for "let me know if this size/color
+/// combination is ever added" - distinct from StockAlert, which requires a real ProductVariant
+/// row to already exist (it only tracks restocks of something that was already sold at some
+/// point). Created from the product page when a shopper picks a size that has no matching
+/// variant row at all for the selected color - see ProductDetailComponent and
+/// StockAlertsController.SubscribeVariantAvailability. Size is stored as its plain label (not
+/// a SizeLookupId FK) because that's all the product detail page already has on hand; matched
+/// back against the new variant's own SizeLookup.Label when AdminProductsController.Update
+/// adds a variant for this exact product/size/color - see NotificationService.
+/// NotifyVariantAvailableAsync. ColorLookupId is nullable (same as ProductVariant's) for a
+/// product with no color variants at all.
+/// </summary>
+public class VariantAvailabilityAlert
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid UserId { get; set; }
+    public Guid ProductId { get; set; }
+    public string Size { get; set; } = default!;
+    public int? ColorLookupId { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? NotifiedAt { get; set; }
+}
+
+/// <summary>
 /// One row per Warning/Error/Critical logged anywhere in the API - written automatically by
 /// Logging/DatabaseLoggerProvider, which taps into the same ILogger&lt;T&gt; every controller
 /// and service already takes in its constructor. Nothing needs to call this directly: logging

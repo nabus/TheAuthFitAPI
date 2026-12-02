@@ -235,6 +235,7 @@ public record AddWishlistRequest(Guid ProductId);
 
 // ---------- Back-in-stock alerts ----------
 public record SubscribeStockAlertRequest(Guid VariantId);
+public record SubscribeVariantAvailabilityRequest(Guid ProductId, string Size, int? ColorLookupId);
 
 // ---------- Admin dashboard analytics ----------
 public record DailySalesPointDto(DateTime Date, decimal Revenue, int Orders);

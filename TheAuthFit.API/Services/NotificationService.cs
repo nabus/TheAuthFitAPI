@@ -24,6 +24,12 @@ public interface INotificationService
     /// StockAlert subscriber for this variant, then marks them notified. No-op if nobody is
     /// subscribed. See AdminInventoryController.Adjust / AdminProductsController.Update.</summary>
     Task NotifyBackInStockAsync(Guid variantId);
+    /// <summary>Emails (email-only for now, same as NotifyBackInStockAsync) every unnotified
+    /// VariantAvailabilityAlert subscriber for this exact product/size/color, then marks them
+    /// notified. Called from AdminProductsController.Update right after a brand-new variant is
+    /// saved for that combination - this is for "this size/color didn't exist before, now it
+    /// does", not a restock of something that already existed (that's NotifyBackInStockAsync).</summary>
+    Task NotifyVariantAvailableAsync(Guid productId, string size, int? colorLookupId);
     /// <summary>One reminder email (and SMS, once a DLT template is registered) for a cart
     /// that's been sitting untouched since it was linked to this user. Called by
     /// AbandonedCartReminderService - never sends twice for the same cart (caller checks
@@ -316,6 +322,36 @@ public class NotificationService : INotificationService
                 var suffix = variantLabel.Length > 0 ? $" ({variantLabel})" : "";
                 var body = $"Hi {user.FullName ?? "there"},\n\nGood news - {variant.Product.Name}{suffix} is back in stock. " +
                            $"Grab it before it sells out again: {productUrl}\n\nThe Auth Fit";
+                try { await SendEmailAsync(user.Email, subject, body); } catch { /* already logged by SendEmailAsync */ }
+            }
+            alert.NotifiedAt = DateTime.UtcNow;
+        }
+        await _db.SaveChangesAsync();
+    }
+
+    public async Task NotifyVariantAvailableAsync(Guid productId, string size, int? colorLookupId)
+    {
+        var alerts = await _db.VariantAvailabilityAlerts.Where(a =>
+            a.ProductId == productId && a.Size == size && a.ColorLookupId == colorLookupId && a.NotifiedAt == null)
+            .ToListAsync();
+        if (alerts.Count == 0) return;
+
+        var product = await _db.Products.FindAsync(productId);
+        if (product is null) return;
+
+        var userIds = alerts.Select(a => a.UserId).ToList();
+        var users = await _db.Users.Where(u => userIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u);
+
+        var colorSuffix = colorLookupId.HasValue ? $"?color={colorLookupId}" : "";
+        var productUrl = $"{_config["PublicBaseUrl"]}/product/{product.Slug}{colorSuffix}";
+
+        foreach (var alert in alerts)
+        {
+            if (users.TryGetValue(alert.UserId, out var user) && !string.IsNullOrWhiteSpace(user.Email))
+            {
+                var subject = $"Now available: {product.Name} ({size}) | The Auth Fit";
+                var body = $"Hi {user.FullName ?? "there"},\n\nGood news - {product.Name} is now available in size {size}. " +
+                           $"Grab it before it sells out: {productUrl}\n\nThe Auth Fit";
                 try { await SendEmailAsync(user.Email, subject, body); } catch { /* already logged by SendEmailAsync */ }
             }
             alert.NotifiedAt = DateTime.UtcNow;
