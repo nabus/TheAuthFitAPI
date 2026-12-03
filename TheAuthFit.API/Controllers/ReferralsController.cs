@@ -64,10 +64,17 @@ public class ReferralsController : ControllerBase
         var pending = allRows.Where(r => r.Status == "PENDING").Sum(r => r.CommissionAmount);
 
         var filtered = _db.ReferralOrders.Where(r => r.ReferrerUserId == user.Id).Include(r => r.Order).AsQueryable();
-        if (dateFrom.HasValue) filtered = filtered.Where(r => r.Order!.PlacedAt >= dateFrom.Value.Date);
+        // placed_at is TIMESTAMPTZ; Npgsql rejects an Unspecified-Kind DateTime against it (the
+        // dateFrom/dateTo query params parse with Kind=Unspecified), so it must be stamped Utc
+        // before use in the query or every call here 500s.
+        if (dateFrom.HasValue)
+        {
+            var from = DateTime.SpecifyKind(dateFrom.Value.Date, DateTimeKind.Utc);
+            filtered = filtered.Where(r => r.Order!.PlacedAt >= from);
+        }
         if (dateTo.HasValue)
         {
-            var endExclusive = dateTo.Value.Date.AddDays(1);
+            var endExclusive = DateTime.SpecifyKind(dateTo.Value.Date.AddDays(1), DateTimeKind.Utc);
             filtered = filtered.Where(r => r.Order!.PlacedAt < endExclusive);
         }
         if (!string.IsNullOrWhiteSpace(orderNumber))

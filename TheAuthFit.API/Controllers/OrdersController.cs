@@ -349,10 +349,17 @@ public class OrdersController : ControllerBase
         if (pageSize < 1 || pageSize > 50) pageSize = 10;
 
         var query = _db.Orders.Where(o => o.UserId == CurrentUserId);
-        if (dateFrom.HasValue) query = query.Where(o => o.PlacedAt >= dateFrom.Value.Date);
+        // placed_at is TIMESTAMPTZ; Npgsql rejects an Unspecified-Kind DateTime against it (the
+        // dateFrom/dateTo query params parse with Kind=Unspecified), so it must be stamped Utc
+        // before use in the query or every call here 500s.
+        if (dateFrom.HasValue)
+        {
+            var from = DateTime.SpecifyKind(dateFrom.Value.Date, DateTimeKind.Utc);
+            query = query.Where(o => o.PlacedAt >= from);
+        }
         if (dateTo.HasValue)
         {
-            var endExclusive = dateTo.Value.Date.AddDays(1);
+            var endExclusive = DateTime.SpecifyKind(dateTo.Value.Date.AddDays(1), DateTimeKind.Utc);
             query = query.Where(o => o.PlacedAt < endExclusive);
         }
         if (!string.IsNullOrWhiteSpace(orderNumber))
