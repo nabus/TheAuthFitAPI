@@ -84,6 +84,6 @@ public class LookupController : ControllerBase
         // GetLocationAsync never throws - any failure there (bad pincode, lookup unreachable)
         // already resolves to null internally, so it can't fail the request on its own.
         var location = await locationTask;
-        return Ok(new PincodeCheckResultDto(result.Serviceable, result.EstimatedDelivery, result.CodAvailable, location?.City, location?.State));
+        return Ok(new PincodeCheckResultDto(result.Serviceable, result.EstimatedDelivery, result.CodAvailable, location?.City, location?.District, location?.State));
     }
 }

@@ -20,7 +20,7 @@ public record CountryDto(int Id, string IsoCode, string Name, string DialCode, s
 /// <summary>Result of the product page's "Check delivery" pincode lookup. City/State come from
 /// a separate free postal lookup (India Post), not from Shiprocket - either can be null if that
 /// lookup didn't find anything, without affecting Serviceable.</summary>
-public record PincodeCheckResultDto(bool Serviceable, string? EstimatedDelivery, bool CodAvailable, string? City, string? State);
+public record PincodeCheckResultDto(bool Serviceable, string? EstimatedDelivery, bool CodAvailable, string? City, string? District, string? State);
 
 // ---------- Admin: application error/warning logs ----------
 // List rows omit StackTrace to keep the page payload small; the detail endpoint includes it.

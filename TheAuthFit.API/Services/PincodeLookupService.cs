@@ -4,19 +4,22 @@ using System.Text.RegularExpressions;
 
 namespace TheAuthFit.API.Services;
 
-public record PincodeLocation(string? City, string? State);
+/// <summary>
+/// City is the post office's own local-area name (e.g. "Bandra West") - shown as the "Check
+/// delivery" hint next to a pincode, since a district/city name alone reads as far less specific
+/// than the pincode the shopper actually typed. District is the real city/district name (e.g.
+/// "Mumbai") - used to auto-fill the City field on an address form, where a post-office locality
+/// name would be wrong (nobody writes "Doiwala" as their city on a parcel addressed to
+/// Dehradun). The two deliberately differ in what they're for; neither is a mistake.
+/// </summary>
+public record PincodeLocation(string? City, string? District, string? State);
 
 /// <summary>
-/// Resolves a 6-digit Indian pincode to a local place name and state, using India Post's free
-/// public lookup (api.postalpincode.in) - no API key needed. Used only to show the shopper
-/// something like "Bandra West, Maharashtra" next to the pincode they typed in the "Check
-/// delivery" box; Shiprocket's own serviceability API doesn't return a location name. Deliberately
-/// uses each post office's own "Name" rather than its "District" - a district/city can cover many
-/// pincodes and many distinct towns or neighbourhoods within it, so the district name alone would
-/// read as far less specific than the pincode the shopper actually typed. A clean miss here (bad
-/// pincode, no post office on file, the lookup API being unreachable) just means no location line
-/// is shown - it never blocks or fails the serviceability check itself, which is the part that
-/// actually matters.
+/// Resolves a 6-digit Indian pincode to a local place name, district and state, using India
+/// Post's free public lookup (api.postalpincode.in) - no API key needed. A clean miss here (bad
+/// pincode, no post office on file, the lookup API being unreachable) just means no location
+/// data is returned - it never blocks or fails the serviceability check itself, which is the
+/// part that actually matters.
 /// </summary>
 public interface IPincodeLookupService
 {
@@ -53,7 +56,7 @@ public class PincodeLookupService : IPincodeLookupService
                 ?? offices[0];
 
             var localName = CleanOfficeName(office.Name);
-            return new PincodeLocation(localName ?? office.District, office.State);
+            return new PincodeLocation(localName ?? office.District, office.District, office.State);
         }
         catch (Exception ex)
         {
