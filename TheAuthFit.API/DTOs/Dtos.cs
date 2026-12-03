@@ -95,10 +95,10 @@ public record CartItemDto(Guid CartItemId, Guid VariantId, string ProductSlug, s
 public record CartSummaryDto(Guid CartId, List<CartItemDto> Items, decimal Subtotal);
 
 // ---------- Checkout / Orders ----------
-public record AddressRequest(string? Label, string Line1, string? Line2, string City, string State,
+public record AddressRequest(string? Label, string Line1, string? Line2, string? Landmark, string City, string State,
     string Pincode, string Country);
 
-public record UserAddressDto(Guid Id, string? Label, string Line1, string? Line2, string City, string State,
+public record UserAddressDto(Guid Id, string? Label, string Line1, string? Line2, string? Landmark, string City, string State,
     string Pincode, string Country, bool IsDefault);
 
 public record CheckoutRequest(Guid AddressId, string? CouponCode, string PaymentMethod, string? ReferralCode = null); // PaymentMethod: UPI|CARD|NETBANKING|WALLET
@@ -118,7 +118,7 @@ public record PagedResultDto<T>(List<T> Items, int TotalCount, int Page, int Pag
 
 public record OrderItemDto(string Name, string? Size, string? Color, decimal UnitPrice, int Quantity,
     decimal LineTotal, string? Slug, string? ImageUrl);
-public record OrderAddressDto(string Line1, string? Line2, string City, string State, string Pincode);
+public record OrderAddressDto(string Line1, string? Line2, string? Landmark, string City, string State, string Pincode);
 public record OrderHistoryDto(string Status, string? Note, DateTime CreatedAt);
 public record OrderDetailDto(Guid Id, string OrderNumber, string Status, string PaymentStatus, DateTime PlacedAt,
     decimal Subtotal, decimal DiscountAmount, decimal ShippingFee, decimal TaxAmount, decimal TotalAmount,

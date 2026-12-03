@@ -149,9 +149,14 @@ public class UserAddress
 {
     public Guid Id { get; set; } = Guid.NewGuid();
     public Guid UserId { get; set; }
+    /// <summary>Address type shown to the shopper - "Home" | "Work" | "Other" (free text, not an
+    /// enum, so an older row or a value picked before this list existed still displays fine).</summary>
     public string? Label { get; set; }
     public string Line1 { get; set; } = default!;
     public string? Line2 { get; set; }
+    /// <summary>A nearby, easy-to-spot reference point for the delivery rider (e.g. "Near City
+    /// Mall" / "Opposite SBI Bank") - optional, shown on the shipping label alongside Line1/2.</summary>
+    public string? Landmark { get; set; }
     public string City { get; set; } = default!;
     public string State { get; set; } = default!;
     public string Pincode { get; set; } = default!;

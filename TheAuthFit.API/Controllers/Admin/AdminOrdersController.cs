@@ -33,19 +33,23 @@ public class AdminOrdersController : ControllerBase
     /// Status and PaymentStatus are exact-match dropdown filters; DateFrom/DateTo filter on
     /// PlacedAt (DateTo is treated as inclusive of that whole day). Search matches the order
     /// number directly, or - since Order has no name/phone of its own, only UserId - resolves
-    /// to a set of matching customer ids first and filters orders by those. All optional and
+    /// to a set of matching customer ids first and filters orders by those. userId is an exact
+    /// filter to one customer's own orders - used by the "View orders" link on the admin Users
+    /// grid (AdminUsersComponent) to show just that one shopper's purchase history, rather than
+    /// relying on a name/phone text search that could also match someone else. All optional and
     /// combinable.
     /// </summary>
     [HttpGet]
     public async Task<IActionResult> List([FromQuery] string? status, [FromQuery] string? paymentStatus,
         [FromQuery] DateTime? dateFrom, [FromQuery] DateTime? dateTo, [FromQuery] string? search,
-        [FromQuery] int page = 1, [FromQuery] int pageSize = 50)
+        [FromQuery] Guid? userId, [FromQuery] int page = 1, [FromQuery] int pageSize = 50)
     {
         var query = _db.Orders.Include(o => o.Items).AsQueryable();
         if (!string.IsNullOrWhiteSpace(status)) query = query.Where(o => o.Status == status);
         if (!string.IsNullOrWhiteSpace(paymentStatus)) query = query.Where(o => o.PaymentStatus == paymentStatus);
         if (dateFrom.HasValue) query = query.Where(o => o.PlacedAt >= dateFrom.Value.Date);
         if (dateTo.HasValue) query = query.Where(o => o.PlacedAt < dateTo.Value.Date.AddDays(1));
+        if (userId.HasValue) query = query.Where(o => o.UserId == userId.Value);
 
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -110,11 +114,40 @@ public class AdminOrdersController : ControllerBase
         return Ok(new { items = orders, totalCount, page, pageSize });
     }
 
+    /// <summary>Full detail for one order, including its line items with each item's current
+    /// ProductId resolved from its VariantId (OrderItem only stores VariantId plus a point-in-time
+    /// name/size/color snapshot, not the product itself) - lets the admin UI (the Purchase
+    /// History page's expandable order rows) link straight from an order line to that product's
+    /// edit page in Products admin.</summary>
     [HttpGet("{id}")]
     public async Task<IActionResult> Get(Guid id)
     {
         var order = await _db.Orders.Include(o => o.Items).FirstOrDefaultAsync(o => o.Id == id);
-        return order is null ? NotFound() : Ok(order);
+        if (order is null) return NotFound();
+
+        var variantIds = order.Items.Select(i => i.VariantId).Distinct().ToList();
+        var productIdByVariant = await _db.ProductVariants
+            .Where(v => variantIds.Contains(v.Id))
+            .ToDictionaryAsync(v => v.Id, v => v.ProductId);
+
+        var items = order.Items.Select(i => new
+        {
+            i.Id,
+            i.VariantId,
+            ProductId = productIdByVariant.TryGetValue(i.VariantId, out var pid) ? pid : (Guid?)null,
+            i.ProductNameSnapshot,
+            i.SizeSnapshot,
+            i.ColorSnapshot,
+            i.UnitPrice,
+            i.Quantity,
+            i.LineTotal
+        });
+
+        return Ok(new
+        {
+            order.Id, order.OrderNumber, order.Status, order.PaymentStatus, order.TotalAmount, order.PlacedAt,
+            Items = items
+        });
     }
 
     /// <summary>CSV export of every order matching the grid's current filters (not just the

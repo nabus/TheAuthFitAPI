@@ -403,7 +403,7 @@ public class OrdersController : ControllerBase
         var dto = new OrderDetailDto(order.Id, order.OrderNumber, order.Status, order.PaymentStatus, order.PlacedAt,
             order.Subtotal, order.DiscountAmount, order.ShippingFee, order.TaxAmount, order.TotalAmount,
             order.CourierName, order.TrackingNumber, order.TrackingUrl, order.ShippedAt, order.DeliveredAt,
-            address is null ? null : new OrderAddressDto(address.Line1, address.Line2, address.City, address.State, address.Pincode),
+            address is null ? null : new OrderAddressDto(address.Line1, address.Line2, address.Landmark, address.City, address.State, address.Pincode),
             items,
             order.History.OrderBy(h => h.CreatedAt).Select(h => new OrderHistoryDto(h.Status, h.Note, h.CreatedAt)).ToList(),
             order.RefundId, order.RefundedAmount, order.RefundedAt);
@@ -434,7 +434,7 @@ public class OrdersController : ControllerBase
     {
         var addresses = await _db.UserAddresses.Where(a => a.UserId == CurrentUserId)
             .OrderByDescending(a => a.IsDefault).ThenBy(a => a.Id)
-            .Select(a => new UserAddressDto(a.Id, a.Label, a.Line1, a.Line2, a.City, a.State, a.Pincode, a.Country, a.IsDefault))
+            .Select(a => new UserAddressDto(a.Id, a.Label, a.Line1, a.Line2, a.Landmark, a.City, a.State, a.Pincode, a.Country, a.IsDefault))
             .ToListAsync();
         return Ok(addresses);
     }
@@ -457,11 +457,33 @@ public class OrdersController : ControllerBase
 
         var address = new UserAddress
         {
-            UserId = userId, Label = req.Label, Line1 = req.Line1, Line2 = req.Line2,
+            UserId = userId, Label = req.Label, Line1 = req.Line1, Line2 = req.Line2, Landmark = req.Landmark,
             City = req.City, State = req.State, Pincode = req.Pincode, Country = req.Country,
             IsDefault = saved.Count == 0 // the first address a customer saves becomes their default
         };
         _db.UserAddresses.Add(address);
+        await _db.SaveChangesAsync();
+        return Ok(address);
+    }
+
+    /// <summary>Edits a saved address in place (used by both the checkout address picker and the
+    /// Profile page's address book) - same shape as AddAddress, just updating an existing row
+    /// instead of inserting a new one, so the address keeps its Id (and any order already placed
+    /// against it still points at the same, now-updated, row).</summary>
+    [HttpPut("addresses/{id:guid}")]
+    public async Task<IActionResult> UpdateAddress(Guid id, AddressRequest req)
+    {
+        var address = await _db.UserAddresses.FirstOrDefaultAsync(a => a.Id == id && a.UserId == CurrentUserId);
+        if (address is null) return NotFound();
+
+        address.Label = req.Label;
+        address.Line1 = req.Line1;
+        address.Line2 = req.Line2;
+        address.Landmark = req.Landmark;
+        address.City = req.City;
+        address.State = req.State;
+        address.Pincode = req.Pincode;
+        address.Country = req.Country;
         await _db.SaveChangesAsync();
         return Ok(address);
     }
