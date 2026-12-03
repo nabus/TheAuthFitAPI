@@ -335,14 +335,36 @@ public class OrdersController : ControllerBase
         return Ok(new { message = "Payment verified, order confirmed.", order.OrderNumber });
     }
 
+    /// <summary>Paginated, filterable order history for the "My account" page. dateFrom/dateTo
+    /// are plain dates (yyyy-MM-dd) - dateTo is treated as inclusive of that whole day, since the
+    /// frontend sends a calendar date, not a timestamp. orderNumber is a case-insensitive partial
+    /// match. No filters -&gt; every order of this shopper's, newest first.</summary>
     [HttpGet("my")]
-    public async Task<IActionResult> MyOrders()
+    public async Task<IActionResult> MyOrders(
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 10,
+        [FromQuery] DateTime? dateFrom = null, [FromQuery] DateTime? dateTo = null,
+        [FromQuery] string? orderNumber = null)
     {
-        var orders = await _db.Orders.Where(o => o.UserId == CurrentUserId)
-            .OrderByDescending(o => o.PlacedAt)
+        if (page < 1) page = 1;
+        if (pageSize < 1 || pageSize > 50) pageSize = 10;
+
+        var query = _db.Orders.Where(o => o.UserId == CurrentUserId);
+        if (dateFrom.HasValue) query = query.Where(o => o.PlacedAt >= dateFrom.Value.Date);
+        if (dateTo.HasValue)
+        {
+            var endExclusive = dateTo.Value.Date.AddDays(1);
+            query = query.Where(o => o.PlacedAt < endExclusive);
+        }
+        if (!string.IsNullOrWhiteSpace(orderNumber))
+            query = query.Where(o => EF.Functions.ILike(o.OrderNumber, $"%{orderNumber.Trim()}%"));
+
+        var totalCount = await query.CountAsync();
+        var items = await query.OrderByDescending(o => o.PlacedAt)
+            .Skip((page - 1) * pageSize).Take(pageSize)
             .Select(o => new OrderSummaryDto(o.Id, o.OrderNumber, o.TotalAmount, o.Status, o.PaymentStatus, o.PlacedAt))
             .ToListAsync();
-        return Ok(orders);
+
+        return Ok(new PagedResultDto<OrderSummaryDto>(items, totalCount, page, pageSize));
     }
 
     /// <summary>Full order view for the customer's tracking page (own orders only).</summary>

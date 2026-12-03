@@ -35,9 +35,18 @@ public class ReferralsController : ControllerBase
     /// the storefront's own return window.</summary>
     private const int GraceDays = 7;
 
+    /// <summary>TotalEarned/PendingAmount are always computed over every referred order ever -
+    /// the paging/date/order-ID filters below only narrow and paginate the Orders list itself,
+    /// same convention as OrdersController.MyOrders.</summary>
     [HttpGet("me")]
-    public async Task<IActionResult> Me()
+    public async Task<IActionResult> Me(
+        [FromQuery] int page = 1, [FromQuery] int pageSize = 10,
+        [FromQuery] DateTime? dateFrom = null, [FromQuery] DateTime? dateTo = null,
+        [FromQuery] string? orderNumber = null)
     {
+        if (page < 1) page = 1;
+        if (pageSize < 1 || pageSize > 50) pageSize = 10;
+
         var user = await _db.Users.FindAsync(CurrentUserId);
         if (user is null) return NotFound();
 
@@ -50,21 +59,33 @@ public class ReferralsController : ControllerBase
         var bank = await _db.ReferralBankDetails.FirstOrDefaultAsync(b => b.UserId == user.Id);
         var bankDto = bank is null ? null : new ReferralBankDetailDto(bank.AccountHolderName, $"••••{bank.AccountNumberLast4}", bank.Ifsc);
 
-        var rows = await _db.ReferralOrders.Where(r => r.ReferrerUserId == user.Id)
-            .Include(r => r.Order)
-            .OrderByDescending(r => r.CreatedAt)
+        var allRows = await _db.ReferralOrders.Where(r => r.ReferrerUserId == user.Id).ToListAsync();
+        var totalEarned = allRows.Where(r => r.Status == "PAID").Sum(r => r.CommissionAmount);
+        var pending = allRows.Where(r => r.Status == "PENDING").Sum(r => r.CommissionAmount);
+
+        var filtered = _db.ReferralOrders.Where(r => r.ReferrerUserId == user.Id).Include(r => r.Order).AsQueryable();
+        if (dateFrom.HasValue) filtered = filtered.Where(r => r.Order!.PlacedAt >= dateFrom.Value.Date);
+        if (dateTo.HasValue)
+        {
+            var endExclusive = dateTo.Value.Date.AddDays(1);
+            filtered = filtered.Where(r => r.Order!.PlacedAt < endExclusive);
+        }
+        if (!string.IsNullOrWhiteSpace(orderNumber))
+            filtered = filtered.Where(r => EF.Functions.ILike(r.Order!.OrderNumber, $"%{orderNumber.Trim()}%"));
+
+        var ordersTotalCount = await filtered.CountAsync();
+        var rows = await filtered.OrderByDescending(r => r.CreatedAt)
+            .Skip((page - 1) * pageSize).Take(pageSize)
             .ToListAsync();
 
         var orderDtos = rows.Select(ToDto).ToList();
-        var totalEarned = rows.Where(r => r.Status == "PAID").Sum(r => r.CommissionAmount);
-        var pending = rows.Where(r => r.Status == "PENDING").Sum(r => r.CommissionAmount);
 
         // Referrals:StorefrontBaseUrl should be set to the real storefront domain in production.
         // Falls back to PublicBaseUrl if it's missing so we never silently hand out a relative link.
         var baseUrl = (_config["Referrals:StorefrontBaseUrl"] ?? _config["PublicBaseUrl"])?.TrimEnd('/') ?? "";
         var shareUrl = $"{baseUrl}/shop?ref={user.ReferralCode}";
 
-        return Ok(new ReferralSummaryDto(user.ReferralCode!, shareUrl, bankDto, totalEarned, pending, orderDtos));
+        return Ok(new ReferralSummaryDto(user.ReferralCode!, shareUrl, bankDto, totalEarned, pending, orderDtos, ordersTotalCount));
     }
 
     [HttpPut("bank-details")]

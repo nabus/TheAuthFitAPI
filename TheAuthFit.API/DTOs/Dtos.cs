@@ -111,6 +111,11 @@ public record VerifyPaymentRequest(Guid OrderId, string RazorpayOrderId, string 
 public record OrderSummaryDto(Guid Id, string OrderNumber, decimal TotalAmount, string Status,
     string PaymentStatus, DateTime PlacedAt);
 
+/// <summary>Generic page wrapper for list endpoints with server-side paging (order history,
+/// referred orders). TotalCount is the count across every row matching the current filters,
+/// not just what's in Items, so the frontend can work out how many pages exist.</summary>
+public record PagedResultDto<T>(List<T> Items, int TotalCount, int Page, int PageSize);
+
 public record OrderItemDto(string Name, string? Size, string? Color, decimal UnitPrice, int Quantity,
     decimal LineTotal, string? Slug, string? ImageUrl);
 public record OrderAddressDto(string Line1, string? Line2, string City, string State, string Pincode);
@@ -216,8 +221,11 @@ public record ReferralOrderDto(Guid Id, string OrderNumber, DateTime PlacedAt, s
     decimal OrderValue, decimal CommissionRate, decimal CommissionAmount, string DisplayStatus,
     DateTime? EligibleAt, DateTime? PaidAt);
 
+/// <summary>TotalEarned/PendingAmount are lifetime totals across every referred order ever -
+/// unaffected by the date/order-ID filters a shopper applies to the Orders list below, which
+/// only narrow and paginate that list (OrdersTotalCount is its filtered row count).</summary>
 public record ReferralSummaryDto(string Code, string ShareUrl, ReferralBankDetailDto? BankDetail,
-    decimal TotalEarned, decimal PendingAmount, List<ReferralOrderDto> Orders);
+    decimal TotalEarned, decimal PendingAmount, List<ReferralOrderDto> Orders, int OrdersTotalCount);
 
 // ---------- Admin: referrals ----------
 public record AdminReferralOrderDto(Guid Id, string OrderNumber, string ReferrerName, string ReferrerPhone,
