@@ -66,9 +66,23 @@ public class ShareController : ControllerBase
         var description = !string.IsNullOrWhiteSpace(p.Description)
             ? (p.Description.Length > 200 ? p.Description[..200].TrimEnd() + "..." : p.Description)
             : $"{p.Name} - ₹{p.Price:0} at The Auth Fit.";
-        var image = p.ImageUrl ?? defaultImage;
+        // Product image URLs in the DB are stored relative (e.g. "/uploads/products/.../card.jpg"),
+        // not absolute like AdminUploadsController's own output - OG crawlers require an absolute
+        // URL to actually fetch the image, so make sure it is one before handing it to the HTML.
+        var image = ToAbsolute(p.ImageUrl) ?? defaultImage;
 
         return Content(BuildHtml(title, description, image, pageUrl), "text/html");
+    }
+
+    private string? ToAbsolute(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        if (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            return url;
+        }
+        return $"{SiteUrl}/{url.TrimStart('/')}";
     }
 
     private static string BuildHtml(string title, string description, string imageUrl, string pageUrl)
