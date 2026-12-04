@@ -399,11 +399,15 @@ public class AdminOrdersController : ControllerBase
     }
 
     /// <summary>
-    /// Issues a REAL Razorpay refund for a cancelled, already-paid order - the counterpart to
-    /// AdminReturnsController.IssueRefund, but for the whole order rather than one returned
-    /// item. Only reachable once the order is CANCELLED (set via UpdateStatus above), and only
-    /// once: RefundId being non-null on the order blocks a second refund. Defaults to the
-    /// order's full TotalAmount but admin can refund less (e.g. a restocking fee deducted),
+    /// Issues a REAL Razorpay refund for a cancelled or returned, already-paid order - the
+    /// counterpart to AdminReturnsController.IssueRefund, but for the whole order rather than
+    /// one returned item. RETURNED is included alongside CANCELLED because it means the same
+    /// thing from a "does this shopper get their money back" standpoint - an RTO'd prepaid
+    /// order (see the "Returned" option's own explanation in UpdateStatus) never reached the
+    /// customer either, so it needs the exact same refund path, not a separate one. Only
+    /// reachable once the order is in one of those two statuses (set via UpdateStatus above),
+    /// and only once: RefundId being non-null on the order blocks a second refund. Defaults to
+    /// the order's full TotalAmount but admin can refund less (e.g. a restocking fee deducted),
     /// never more than that.
     /// </summary>
     [HttpPost("{id}/refund")]
@@ -412,8 +416,8 @@ public class AdminOrdersController : ControllerBase
         var order = await _db.Orders.FirstOrDefaultAsync(o => o.Id == id);
         if (order is null) return NotFound();
 
-        if (order.Status != "CANCELLED")
-            return BadRequest(new { message = "Only a CANCELLED order can be refunded here." });
+        if (order.Status != "CANCELLED" && order.Status != "RETURNED")
+            return BadRequest(new { message = "Only a CANCELLED or RETURNED order can be refunded here." });
 
         if (!string.IsNullOrWhiteSpace(order.RefundId))
             return BadRequest(new { message = $"Already refunded (Razorpay refund {order.RefundId})." });
