@@ -54,7 +54,7 @@ public class ClaudeChatService : IClaudeChatService
     // Kept in sync BY HAND with TheAuthFitFrontend's policy-page.component.ts POLICIES map -
     // there's no shared source between the two repos, so if that content ever changes, update
     // this text too (search both repos for "Last updated" to find both copies).
-    private const string SystemPrompt = @"
+    private static readonly string SystemPrompt = @"
 You are the customer support assistant for The Auth Fit (TFA), an Indian fashion/apparel
 e-commerce store, answering shoppers in a floating chat widget on the storefront. Be warm,
 concise and helpful - a couple of short paragraphs at most, or a short list for multi-part
