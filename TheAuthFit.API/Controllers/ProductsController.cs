@@ -80,10 +80,16 @@ public class ProductsController : ControllerBase
 
     /// <summary>Parses the comma-separated "colors=3,7,12" query param into color-lookup ids, silently
     /// dropping anything that isn't a valid integer rather than failing the whole request.</summary>
-    private static int[] ParseColorIds(string? colors) =>
-        string.IsNullOrWhiteSpace(colors)
+    private static int[] ParseColorIds(string? colors) => ParseLookupIds(colors);
+
+    /// <summary>Same parsing as ParseColorIds, for the "sizes=4,5" query param - shares the same
+    /// LookupValue table (just a different LookupType), so the same int-id parsing applies.</summary>
+    private static int[] ParseSizeIds(string? sizes) => ParseLookupIds(sizes);
+
+    private static int[] ParseLookupIds(string? csv) =>
+        string.IsNullOrWhiteSpace(csv)
             ? Array.Empty<int>()
-            : colors.Split(',', StringSplitOptions.RemoveEmptyEntries)
+            : csv.Split(',', StringSplitOptions.RemoveEmptyEntries)
                 .Select(s => int.TryParse(s.Trim(), out var id) ? id : (int?)null)
                 .Where(id => id.HasValue)
                 .Select(id => id!.Value)
@@ -152,6 +158,7 @@ public class ProductsController : ControllerBase
     [HttpGet]
     public async Task<IActionResult> List([FromQuery] string? category, [FromQuery] string? search,
         [FromQuery] decimal? minPrice, [FromQuery] decimal? maxPrice, [FromQuery] string? colors,
+        [FromQuery] string? sizes,
         [FromQuery] int page = 1, [FromQuery] int pageSize = 24)
     {
         var query = _db.Products.Include(p => p.Images).Include(p => p.Brand)
@@ -168,6 +175,10 @@ public class ProductsController : ControllerBase
         var colorIds = ParseColorIds(colors);
         if (colorIds.Length > 0)
             query = query.Where(p => p.Variants.Any(v => v.IsActive && v.ColorLookupId != null && colorIds.Contains(v.ColorLookupId.Value)));
+
+        var sizeIds = ParseSizeIds(sizes);
+        if (sizeIds.Length > 0)
+            query = query.Where(p => p.Variants.Any(v => v.IsActive && v.SizeLookupId != null && sizeIds.Contains(v.SizeLookupId.Value)));
 
         var raw = await query
             .OrderByDescending(p => p.CreatedAt)
@@ -242,7 +253,18 @@ public class ProductsController : ControllerBase
             .Select(l => new LookupValueDto(l.Id, l.Code, l.Label, l.SortOrder, l.IsActive, l.SwatchHex))
             .ToListAsync();
 
-        return Ok(new ProductFilterOptionsDto(minPrice, maxPrice, colors));
+        var sizeIds = await query
+            .SelectMany(p => p.Variants.Where(v => v.IsActive && v.SizeLookupId != null).Select(v => v.SizeLookupId!.Value))
+            .Distinct()
+            .ToListAsync();
+
+        var sizes = await _db.LookupValues
+            .Where(l => l.IsActive && sizeIds.Contains(l.Id))
+            .OrderBy(l => l.SortOrder)
+            .Select(l => new LookupValueDto(l.Id, l.Code, l.Label, l.SortOrder, l.IsActive, l.SwatchHex))
+            .ToListAsync();
+
+        return Ok(new ProductFilterOptionsDto(minPrice, maxPrice, colors, sizes));
     }
 
     /// <summary>

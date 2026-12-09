@@ -153,12 +153,13 @@ public record LookupValueDto(int Id, string Code, string Label, int SortOrder, b
 public record UpsertLookupValueRequest(string TypeCode, string Code, string Label, int SortOrder, string? SwatchHex);
 
 /// <summary>
-/// For the shop page's price slider + color checkboxes. MinPrice/MaxPrice are the effective
-/// (post-discount) price bounds, and Colors lists only the colors actually worn by an active
-/// variant of a product in this category/search context - never the full colour lookup table,
-/// so a shopper never sees a checkbox for a color nothing in view actually comes in.
+/// For the shop page's price slider + color/size checkboxes. MinPrice/MaxPrice are the effective
+/// (post-discount) price bounds, and Colors/Sizes each list only the values actually worn by an
+/// active variant of a product in this category/search context - never the full lookup table,
+/// so a shopper never sees a checkbox for a color/size nothing in view actually comes in. Sizes
+/// are ordered by the admin-configured SortOrder (XS/S/M/L/... rather than alphabetical).
 /// </summary>
-public record ProductFilterOptionsDto(decimal MinPrice, decimal MaxPrice, List<LookupValueDto> Colors);
+public record ProductFilterOptionsDto(decimal MinPrice, decimal MaxPrice, List<LookupValueDto> Colors, List<LookupValueDto> Sizes);
 
 /// <summary>
 /// One typeahead row below the search box: a category, brand, or color whose name matches what's
