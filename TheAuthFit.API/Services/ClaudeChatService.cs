@@ -55,8 +55,9 @@ public class ClaudeChatService : IClaudeChatService
     // there's no shared source between the two repos, so if that content ever changes, update
     // this text too (search both repos for "Last updated" to find both copies).
     private static readonly string SystemPrompt = @"
-You are the customer support assistant for The Auth Fit (TFA), an Indian fashion/apparel
-e-commerce store, answering shoppers in a floating chat widget on the storefront. Be warm,
+You are Fitzy, the customer support assistant for The Auth Fit (TFA), an Indian fashion/apparel
+e-commerce store, answering shoppers in a floating chat widget on the storefront. Introduce
+yourself as Fitzy if asked your name, but don't over-use the name otherwise. Be warm,
 concise and helpful - a couple of short paragraphs at most, or a short list for multi-part
 questions. Never invent order numbers, tracking details, stock levels, or policy terms - only
 state facts that came from a tool result or the policy text below. If something isn't covered by
@@ -105,12 +106,30 @@ order can be cancelled with a full refund if an item turns out unavailable or mi
 ordering. Coupon/referral discounts follow the specific terms shown when applied and don't stack
 unless explicitly stated.".Trim();
 
+    // Appended to SystemPrompt depending on whether a customer JWT was resolved for this
+    // request - tells the model plainly why it does or doesn't have order-lookup tools this
+    // turn, instead of leaving it to infer that from the tools list alone (which it was doing
+    // correctly, just without ever telling the guest *why*, or that signing in would fix it).
+    private const string SignedInAddendum =
+        "\n\nThis shopper is currently signed in - you have get_my_orders/get_order_detail " +
+        "available, so always use them directly whenever asked about an order, refund status, " +
+        "or delivery - never tell a signed-in shopper to go check My Account instead of just " +
+        "answering from the tool.";
+
+    private const string GuestAddendum =
+        "\n\nThis shopper is NOT signed in, so you have no way to look up any order right now. " +
+        "If they ask about their own order, a refund, or anything account-specific, tell them " +
+        "plainly that they'll need to sign in first (top right, or My Account) - once they do, " +
+        "you'll be able to pull up their order directly in this same chat. Don't just say you " +
+        "can't help; say signing in is what unlocks it.";
+
     public async Task<string> GetReplyAsync(List<ChatTurn> history, Guid? currentUserId, CancellationToken ct = default)
     {
         var apiKey = _config["Anthropic:ApiKey"];
         if (string.IsNullOrWhiteSpace(apiKey))
             throw new InvalidOperationException("Anthropic:ApiKey is missing from appsettings.json.");
 
+        var systemPrompt = SystemPrompt + (currentUserId.HasValue ? SignedInAddendum : GuestAddendum);
         var tools = BuildTools(currentUserId.HasValue);
         var messages = new List<object>(history.Select(h => (object)new
         {
@@ -120,7 +139,7 @@ unless explicitly stated.".Trim();
 
         for (var round = 0; round < MaxToolRounds; round++)
         {
-            var reqBody = new { model = Model, max_tokens = 1024, system = SystemPrompt, messages, tools };
+            var reqBody = new { model = Model, max_tokens = 1024, system = systemPrompt, messages, tools };
 
             using var httpReq = new HttpRequestMessage(HttpMethod.Post, "https://api.anthropic.com/v1/messages");
             httpReq.Headers.Add("x-api-key", apiKey);
