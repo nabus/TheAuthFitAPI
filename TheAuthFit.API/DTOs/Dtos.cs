@@ -251,3 +251,9 @@ public record TopProductDto(string ProductName, int UnitsSold, decimal Revenue);
 public record OrderStatusCountDto(string Status, int Count);
 public record DashboardSummaryDto(int Days, decimal TotalRevenue, int OrderCount, decimal AvgOrderValue,
     List<DailySalesPointDto> Daily, List<TopProductDto> TopProducts, List<OrderStatusCountDto> StatusBreakdown);
+
+// ---------- Storefront AI chat widget ----------
+/// <summary>Role is "user" or "assistant" - anything else is coerced to "user" by ChatController.</summary>
+public record ChatTurnDto(string Role, string Content);
+public record ChatRequestDto(List<ChatTurnDto> Messages);
+public record ChatResponseDto(string Reply);

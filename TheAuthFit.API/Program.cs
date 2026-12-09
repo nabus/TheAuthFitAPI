@@ -38,6 +38,10 @@ builder.Services.AddScoped<IShiprocketService, ShiprocketService>();
 builder.Services.AddScoped<IPincodeLookupService, PincodeLookupService>();
 builder.Services.AddScoped<IInvoiceService, InvoiceService>();
 builder.Services.AddScoped<IDashboardPdfService, DashboardPdfService>();
+// Storefront AI support chat widget - see ChatController / ClaudeChatService. No BaseAddress
+// here (unlike the Shiprocket client) since Anthropic's full URL is built in the service itself.
+builder.Services.AddHttpClient("Anthropic");
+builder.Services.AddScoped<IClaudeChatService, ClaudeChatService>();
 // Periodically emails logged-in shoppers who left items in their cart a while ago - see
 // Services/AbandonedCartReminderService.cs. Runs inside the API process (no separate worker
 // needed at this scale); a hosted service survives for the app's lifetime and is started
