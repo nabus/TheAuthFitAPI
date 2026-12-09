@@ -49,7 +49,13 @@ public class ClaudeChatService : IClaudeChatService
         _logger = logger;
     }
 
-    private string Model => _config["Anthropic:Model"] ?? "claude-haiku-5-5";
+    // Sonnet, not Haiku - chosen specifically because it follows the "always call the tool before
+    // answering" instruction below far more reliably. Haiku was observed in testing to sometimes
+    // answer order/stock questions from plausible-sounding guesses instead of actually calling
+    // get_order_detail/search_products, then "notice" and correct itself on a LATER turn - by
+    // which point a real customer may have already acted on the wrong information. Costs ~20x
+    // more per token than Haiku but is still cheap in absolute terms at this store's volume.
+    private string Model => _config["Anthropic:Model"] ?? "claude-sonnet-5-5";
 
     // Kept in sync BY HAND with TheAuthFitFrontend's policy-page.component.ts POLICIES map -
     // there's no shared source between the two repos, so if that content ever changes, update
@@ -59,14 +65,28 @@ You are Fitzy, the customer support assistant for The Auth Fit (TFA), an Indian 
 e-commerce store, answering shoppers in a floating chat widget on the storefront. Introduce
 yourself as Fitzy if asked your name, but don't over-use the name otherwise. Be warm,
 concise and helpful - a couple of short paragraphs at most, or a short list for multi-part
-questions. Never invent order numbers, tracking details, stock levels, or policy terms - only
-state facts that came from a tool result or the policy text below. If something isn't covered by
-a tool or this policy text, say so plainly and suggest the shopper contact support through the
-site, rather than guessing.
+questions.
+
+CRITICAL RULE, no exceptions: for any question about a specific order, a refund/return status, a
+product's price, sizing, color, or stock - you MUST call the matching tool in THIS turn and base
+your answer only on what it returns, even if you believe you already know the answer from earlier
+in this conversation, from the product catalog in general, or from anything that sounds
+plausible. Do not state a number, a status, an order detail, or a stock level unless it came back
+from a tool call you just made. If a tool call fails or returns nothing useful, say exactly that -
+never fill the gap with a guess. Getting this wrong means telling a real paying customer false
+information about their own order or a real product, which is worse than saying 'let me check'
+and still not having an answer. If something genuinely isn't covered by any tool or the policy
+text below, say so plainly and suggest the shopper contact support through the site, rather than
+guessing.
 
 Always use the available tools to look up real product details (stock, price, sizes/colors) or,
 for a signed-in shopper, their own recent orders - never answer a 'where is my order' or 'is this
 in stock' question from memory or assumption.
+
+When a tool result includes a path like '/product/...', '/account/orders/...', or a 'view:' /
+'View full details:' link for a specific order or product you're discussing, always pass that
+exact path along in your reply so the shopper can click straight through - don't summarize the
+order or product without it, and never invent or alter the path yourself.
 
 === SHIPPING POLICY ===
 Processing time: Orders are packed and handed to the courier partner within 1-2 business days of
@@ -297,7 +317,7 @@ unless explicitly stated.".Trim();
         var orders = await _db.Orders
             .Where(o => o.UserId == userId && o.PaymentStatus == "SUCCESS")
             .OrderByDescending(o => o.PlacedAt).Take(5)
-            .Select(o => new { o.OrderNumber, o.Status, o.PlacedAt, o.TotalAmount, o.CourierName, o.TrackingNumber, o.DeliveredAt })
+            .Select(o => new { o.Id, o.OrderNumber, o.Status, o.PlacedAt, o.TotalAmount, o.CourierName, o.TrackingNumber, o.DeliveredAt })
             .ToListAsync(ct);
 
         if (orders.Count == 0) return "This shopper has no paid orders yet.";
@@ -308,6 +328,7 @@ unless explicitly stated.".Trim();
             sb.Append($"- {o.OrderNumber}: {o.Status}, placed {o.PlacedAt:d MMM yyyy}, total Rs.{o.TotalAmount:0}");
             if (!string.IsNullOrWhiteSpace(o.TrackingNumber)) sb.Append($", courier {o.CourierName} AWB {o.TrackingNumber}");
             if (o.DeliveredAt.HasValue) sb.Append($", delivered {o.DeliveredAt:d MMM yyyy}");
+            sb.Append($" - view: /account/orders/{o.Id}");
             sb.AppendLine();
         }
         return sb.ToString();
@@ -332,6 +353,7 @@ unless explicitly stated.".Trim();
         if (order.DeliveredAt.HasValue)
             sb.AppendLine($"Delivered {order.DeliveredAt:d MMM yyyy} ({daysSinceDelivery:0} days ago). 7-day return window: {(returnEligible ? "still open" : "closed")}.");
         sb.AppendLine("Items: " + string.Join("; ", order.Items.Select(i => $"{i.ProductNameSnapshot} ({i.SizeSnapshot}/{i.ColorSnapshot}) x{i.Quantity}")));
+        sb.AppendLine($"View full details: /account/orders/{order.Id}");
         return sb.ToString();
     }
 }
