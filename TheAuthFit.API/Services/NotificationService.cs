@@ -9,7 +9,7 @@ namespace TheAuthFit.API.Services;
 
 public interface INotificationService
 {
-    Task SendEmailAsync(string to, string subject, string body);
+    Task SendEmailAsync(string to, string subject, string body, string? replyTo = null);
     Task SendTemplatedSmsAsync(string toPhone, string templateKey, string[] values, Guid? orderId = null);
     Task SendOrderConfirmationAsync(Order order, AppUser user);
     Task SendOrderShippedAsync(Order order, AppUser user);
@@ -57,7 +57,7 @@ public class NotificationService : INotificationService
         _http = httpFactory.CreateClient();
     }
 
-    public async Task SendEmailAsync(string to, string subject, string body)
+    public async Task SendEmailAsync(string to, string subject, string body, string? replyTo = null)
     {
         try
         {
@@ -67,6 +67,10 @@ public class NotificationService : INotificationService
                 EnableSsl = true
             };
             var mail = new MailMessage(_config["Email:FromAddress"]!, to, subject, body);
+            // Lets the recipient just hit "Reply" in their mail client and land on the actual
+            // sender's address (e.g. a Contact-us submitter) instead of the shared From address -
+            // never set from anything other than a caller-supplied, already-validated address.
+            if (!string.IsNullOrWhiteSpace(replyTo)) mail.ReplyToList.Add(replyTo);
             await client.SendMailAsync(mail);
             await Log(null, "EMAIL", to, "SENT");
         }

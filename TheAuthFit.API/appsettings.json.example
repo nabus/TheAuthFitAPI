@@ -44,6 +44,10 @@
     "Password": "REPLACE_ME"
   },
 
+  "Contact": {
+    "ToAddress": "support@theauthfit.com"
+  },
+
   "Sms": {
     "Provider": "MSG91",
     "AuthKey": "REPLACE_ME",

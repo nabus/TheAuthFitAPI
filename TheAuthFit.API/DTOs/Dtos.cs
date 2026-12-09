@@ -257,3 +257,8 @@ public record DashboardSummaryDto(int Days, decimal TotalRevenue, int OrderCount
 public record ChatTurnDto(string Role, string Content);
 public record ChatRequestDto(List<ChatTurnDto> Messages);
 public record ChatResponseDto(string Reply);
+
+// ---------- Contact us ----------
+/// <summary>Website is a honeypot field - left blank and visually hidden on the real form, so a
+/// filled value means a bot filled every input blindly. See ContactController.Submit.</summary>
+public record ContactRequestDto(string Name, string Email, string? Phone, string? Subject, string Message, string? Website = null);
