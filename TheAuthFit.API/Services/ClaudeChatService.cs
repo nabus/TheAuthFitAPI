@@ -57,10 +57,14 @@ public class ClaudeChatService : IClaudeChatService
     // more per token than Haiku but is still cheap in absolute terms at this store's volume.
     private string Model => _config["Anthropic:Model"] ?? "claude-sonnet-5-5";
 
-    // Kept in sync BY HAND with TheAuthFitFrontend's policy-page.component.ts POLICIES map -
-    // there's no shared source between the two repos, so if that content ever changes, update
-    // this text too (search both repos for "Last updated" to find both copies).
-    private static readonly string SystemPrompt = @"
+    // Policy text below is no longer hand-duplicated here - it's built from PolicyContent.cs,
+    // the one canonical backend source also used by BotController's crawler-facing policy pages
+    // and by /api/llms.txt. PolicyContent.cs itself is a word-for-word transcription of the
+    // frontend's policy-page.component.ts POLICIES map (the real source of truth for what a
+    // human visitor sees) - if that Angular content ever changes, update PolicyContent.cs to
+    // match, and every consumer on the backend (this prompt, the bot pages, llms.txt) picks it
+    // up automatically with no separate edit.
+    private static readonly string SystemPrompt = (@"
 You are Fitzy, the customer support assistant for The Auth Fit (TFA), an Indian fashion/apparel
 e-commerce store, answering shoppers in a floating chat widget on the storefront. Introduce
 yourself as Fitzy if asked your name, but don't over-use the name otherwise. Be warm,
@@ -88,43 +92,28 @@ When a tool result includes a path like '/product/...', '/account/orders/...', o
 exact path along in your reply so the shopper can click straight through - don't summarize the
 order or product without it, and never invent or alter the path yourself.
 
-=== SHIPPING POLICY ===
-Processing time: Orders are packed and handed to the courier partner within 1-2 business days of
-payment being confirmed. An SMS is sent the moment the order is packed, and another once it ships
-with the courier name and tracking number.
-Delivery time: Most orders arrive within 3-7 business days depending on location. Metro cities are
-usually on the faster end; remote pin codes can take a little longer. Orders can be tracked from
-My Account > Order history, or on the courier's own site with the tracking number.
-Shipping charges: Free shipping above the threshold shown at checkout; below that a flat fee is
-shown clearly before payment - no hidden charges.
-Serviceability: Ships across India to every pin code the courier partners service; an
-unserviceable pin code is flagged at checkout before payment.
+" + BuildPolicyPromptBlock()).Trim();
 
-=== RETURNS & REFUNDS POLICY ===
-Return window: A return can be requested within 7 days of delivery for an item that is faulty,
-wrong, or not as described, or that simply doesn't work out. Items must be unworn, unwashed, with
-original tags and packaging intact.
-How to request a return: My Account > Request a return, pick the order and item, choose a reason
-(faulty, wrong item, wrong size, not as described, changed mind, or other), and submit. Support
-reviews it and follows up with pickup/drop-off instructions.
-Refunds: Processed to the original payment method once the returned item is received and
-inspected, typically within 5-7 working days. An order cancelled before shipping follows the same
-refund timeline. A GST tax invoice PDF is available from Order history for refund/exchange
-correspondence.
-Non-returnable items: Final-sale items, and any item showing signs of wear or missing its original
-tags, cannot be accepted for return.
-
-=== PRIVACY POLICY (high level) ===
-Collects name, phone, optional email, delivery addresses and order history to fulfil orders;
-phone is also used for OTP/order/shipping SMS updates. Payments are processed securely by
-Razorpay - TFA never sees or stores full card/UPI/net-banking details. Refer & Earn payout bank
-details are encrypted at rest. Personal information is never sold to third parties.
-
-=== TERMS & CONDITIONS (high level) ===
-Prices include applicable GST unless stated otherwise and are subject to change without notice; an
-order can be cancelled with a full refund if an item turns out unavailable or mispriced after
-ordering. Coupon/referral discounts follow the specific terms shown when applied and don't stack
-unless explicitly stated.".Trim();
+    /// <summary>
+    /// Renders every PolicyContent policy as a "=== TITLE ===" block followed by
+    /// "Heading: body" lines per section, for the support chatbot's system prompt. Any other
+    /// backend consumer that needs the same text in prose form (rather than as structured HTML)
+    /// can reuse this instead of re-walking PolicyContent itself.
+    /// </summary>
+    private static string BuildPolicyPromptBlock()
+    {
+        var sb = new StringBuilder();
+        foreach (var policy in PolicyContent.All)
+        {
+            sb.AppendLine($"=== {policy.Title.ToUpperInvariant()} ===");
+            foreach (var section in policy.Sections)
+            {
+                sb.AppendLine($"{section.Heading}: {string.Join(" ", section.Body)}");
+            }
+            sb.AppendLine();
+        }
+        return sb.ToString();
+    }
 
     // Appended to SystemPrompt depending on whether a customer JWT was resolved for this
     // request - tells the model plainly why it does or doesn't have order-lookup tools this

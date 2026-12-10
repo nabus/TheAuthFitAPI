@@ -2,15 +2,19 @@ using System.Text;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TheAuthFit.API.Data;
+using TheAuthFit.API.Services;
 
 namespace TheAuthFit.API.Controllers;
 
 /// <summary>
 /// SEO infrastructure that has to come from live data rather than a static file: the sitemap
 /// needs every active product/category/published blog post's real slug and last-modified date,
-/// which only the database knows. robots.txt and llms.txt, by contrast, are static content and
-/// are served as plain files from the Angular build (see src/robots.txt, src/llms.txt in the
-/// frontend repo) - robots.txt's "Sitemap:" line points at this endpoint.
+/// which only the database knows. llms.txt used to be a static file hand-written once and never
+/// revisited - now it's generated here from PolicyContent.cs (the same canonical policy source
+/// ClaudeChatService and BotController use), so a shipping/returns/privacy/terms edit shows up
+/// here automatically instead of silently going stale. robots.txt remains a plain static file
+/// (see src/robots.txt in the frontend repo) since it has no content that actually changes -
+/// its "Sitemap:" line points at this endpoint.
 /// </summary>
 [ApiController]
 [Route("api")]
@@ -65,5 +69,44 @@ public class SeoController : ControllerBase
 
         sb.Append("</urlset>\n");
         return Content(sb.ToString(), "application/xml");
+    }
+
+    [HttpGet("llms.txt")]
+    public IActionResult Llms()
+    {
+        var site = SiteUrl;
+        var sb = new StringBuilder();
+        sb.Append("# The Auth Fit\n\n");
+        sb.Append("> Considered basics, made to actually fit. Fabrics that hold their shape, sizing that doesn't lie.\n\n");
+        sb.Append("The Auth Fit is an Indian fashion/apparel e-commerce store selling considered basics - ");
+        sb.Append("t-shirts, shirts and sweatshirts cut to fit the way they're sized.\n\n");
+
+        sb.Append("## Browsing\n");
+        sb.Append($"- Shop the full catalogue: {site}/shop\n");
+        sb.Append($"- Browse by category: {site}/shop?category=<slug>\n");
+        sb.Append($"- A specific product: {site}/product/<slug>\n");
+        sb.Append($"- Gift cards: {site}/gift-cards\n");
+        sb.Append($"- Journal (style notes, fit guides): {site}/blog\n\n");
+
+        sb.Append("## Sizing\n");
+        sb.Append($"Full chest/length/shoulder measurements (cm and inches) for sizes S-XXL are at {site}/size-guide. ");
+        sb.Append("If you're between two sizes: size up for a relaxed fit, size down for a closer one.\n\n");
+
+        foreach (var policy in PolicyContent.All)
+        {
+            sb.Append($"## {policy.Title}\n");
+            foreach (var section in policy.Sections)
+            {
+                sb.Append($"- {section.Heading}: {string.Join(" ", section.Body)}\n");
+            }
+            sb.Append($"Full page: {site}/{policy.Slug}\n\n");
+        }
+
+        sb.Append("## Contact\n");
+        sb.Append("Questions about an order, sizing, or anything else: email support@theauthfit.com, ");
+        sb.Append($"use the contact form at {site}/contact, or ask \"Fitzy\", the storefront chat assistant, ");
+        sb.Append("which can look up live order status and product stock/pricing.\n");
+
+        return Content(sb.ToString(), "text/plain");
     }
 }

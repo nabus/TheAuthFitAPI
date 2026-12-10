@@ -4,18 +4,25 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TheAuthFit.API.Data;
+using TheAuthFit.API.Services;
 
 namespace TheAuthFit.API.Controllers;
 
 /// <summary>
 /// Server-rendered, crawler-only HTML for the pages ShareController doesn't cover: the
-/// homepage, the shop/category listing, the blog index, and individual blog posts. Same
-/// reasoning as ShareController's doc comment - the storefront is a client-rendered Angular SPA
-/// with no server-side rendering, so these pages need an equivalent prerendered version for
-/// search engines and AI crawlers that either don't run JavaScript at all (GPTBot, ClaudeBot,
-/// PerplexityBot, CCBot) or are simply faster/more reliably indexed when handed finished HTML
-/// (Googlebot, Bingbot). nginx routes only known bot user-agents to these endpoints (see
-/// deployment-guide.md); a real visitor's browser always gets the normal Angular app.
+/// homepage, the shop/category listing, the blog index, individual blog posts, the four policy
+/// pages, the contact page, and the size guide. Same reasoning as ShareController's doc comment -
+/// the storefront is a client-rendered Angular SPA with no server-side rendering, so these pages
+/// need an equivalent prerendered version for search engines and AI crawlers that either don't
+/// run JavaScript at all (GPTBot, ClaudeBot, PerplexityBot, CCBot) or are simply faster/more
+/// reliably indexed when handed finished HTML (Googlebot, Bingbot). nginx routes only known bot
+/// user-agents to these endpoints (see deployment-guide.md); a real visitor's browser always
+/// gets the normal Angular app.
+///
+/// The four policy pages render from PolicyContent.cs rather than their own hand-typed copy -
+/// see that file's doc comment for why. Contact and size-guide are small enough, and change
+/// rarely enough, that they're just written out below; if their real Angular pages
+/// (contact.component.ts, size-guide.component.ts) are ever reworded, update these to match.
 /// </summary>
 [ApiController]
 [Route("api/bot")]
@@ -214,6 +221,111 @@ public class BotController : ControllerBase
         sb.Append(post.Body).Append("\n</article>\n");
 
         return Content(BuildHtml($"{post.Title} | The Auth Fit", description!, image, pageUrl, sb.ToString(), jsonLd), "text/html");
+    }
+
+    [HttpGet("shipping-policy")]
+    public IActionResult ShippingPolicy() => PolicyPage(PolicyContent.Shipping);
+
+    [HttpGet("returns-policy")]
+    public IActionResult ReturnsPolicy() => PolicyPage(PolicyContent.Returns);
+
+    [HttpGet("privacy-policy")]
+    public IActionResult PrivacyPolicy() => PolicyPage(PolicyContent.Privacy);
+
+    [HttpGet("terms")]
+    public IActionResult Terms() => PolicyPage(PolicyContent.Terms);
+
+    private IActionResult PolicyPage(PolicyContent.Policy policy)
+    {
+        var site = SiteUrl;
+        var pageUrl = $"{site}/{policy.Slug}";
+
+        var sb = new StringBuilder();
+        sb.Append("<nav><a href=\"/\">Home</a> &rsaquo; ").Append(WebUtility.HtmlEncode(policy.Title)).Append("</nav>\n");
+        sb.Append("<h1>").Append(WebUtility.HtmlEncode(policy.Title)).Append("</h1>\n");
+        sb.Append("<p><em>").Append(WebUtility.HtmlEncode(policy.Updated)).Append("</em></p>\n");
+        foreach (var section in policy.Sections)
+        {
+            sb.Append("<h2>").Append(WebUtility.HtmlEncode(section.Heading)).Append("</h2>\n");
+            foreach (var para in section.Body)
+                sb.Append("<p>").Append(WebUtility.HtmlEncode(para)).Append("</p>\n");
+        }
+
+        var jsonLd = BuildWebPageJsonLd(policy.Title, pageUrl);
+        return Content(BuildHtml($"{policy.Title} | The Auth Fit", $"{policy.Title} for The Auth Fit.", $"{site}/assets/brand/logo-black.png", pageUrl, sb.ToString(), jsonLd), "text/html");
+    }
+
+    [HttpGet("contact")]
+    public IActionResult Contact()
+    {
+        var site = SiteUrl;
+        var pageUrl = $"{site}/contact";
+        var description = "Questions about an order, sizing, or anything else - get in touch with The Auth Fit.";
+
+        var sb = new StringBuilder();
+        sb.Append("<nav><a href=\"/\">Home</a> &rsaquo; Contact us</nav>\n");
+        sb.Append("<h1>Contact us</h1>\n");
+        sb.Append("<p>Questions about an order, sizing, or anything else - send us a message and we'll get back to you by email, usually within a day. For order status or returns, our Fitzy chat assistant can often answer right away.</p>\n");
+        sb.Append("<p>Prefer email? Write to us directly at <a href=\"mailto:support@theauthfit.com\">support@theauthfit.com</a>.</p>\n");
+
+        var jsonLd = BuildWebPageJsonLd("Contact us", pageUrl);
+        return Content(BuildHtml("Contact us | The Auth Fit", description, $"{site}/assets/brand/logo-black.png", pageUrl, sb.ToString(), jsonLd), "text/html");
+    }
+
+    [HttpGet("size-guide")]
+    public IActionResult SizeGuide()
+    {
+        var site = SiteUrl;
+        var pageUrl = $"{site}/size-guide";
+        var description = "Chest, length and shoulder measurements in cm and inches for The Auth Fit's tops, sizes S to XXL.";
+
+        (string Size, string Chest, string Length, string Shoulder)[] cm =
+        {
+            ("S", "91-96", "68", "43"), ("M", "97-102", "70", "45"), ("L", "103-108", "72", "47"),
+            ("XL", "109-114", "74", "49"), ("XXL", "115-121", "76", "51")
+        };
+        (string Size, string Chest, string Length, string Shoulder)[] inches =
+        {
+            ("S", "36-38", "27", "17"), ("M", "38-40", "27.5", "17.7"), ("L", "40-42", "28.3", "18.5"),
+            ("XL", "43-45", "29.1", "19.3"), ("XXL", "45-48", "30", "20")
+        };
+
+        void Table(StringBuilder b, string heading, (string Size, string Chest, string Length, string Shoulder)[] rows)
+        {
+            b.Append("<h2>").Append(WebUtility.HtmlEncode(heading)).Append("</h2>\n<table>\n");
+            b.Append("<tr><th>Size</th><th>Chest</th><th>Length</th><th>Shoulder</th></tr>\n");
+            foreach (var r in rows)
+                b.Append($"<tr><td>{r.Size}</td><td>{r.Chest}</td><td>{r.Length}</td><td>{r.Shoulder}</td></tr>\n");
+            b.Append("</table>\n");
+        }
+
+        var sb = new StringBuilder();
+        sb.Append("<nav><a href=\"/\">Home</a> &rsaquo; Size guide</nav>\n");
+        sb.Append("<h1>Size guide</h1>\n");
+        sb.Append("<p>A general guide for our tops (t-shirts, shirts, sweatshirts). Measurements can vary slightly by style - check the specific product page for any notes on fit (slim/regular/oversized).</p>\n");
+        sb.Append("<h2>How to measure yourself</h2>\n<ul>\n");
+        sb.Append("<li>Chest - wrap the tape around the fullest part of your chest, under the arms.</li>\n");
+        sb.Append("<li>Length - measure from the highest point of the shoulder down to where you want the hem to fall.</li>\n");
+        sb.Append("<li>Shoulder - measure straight across the back, from the edge of one shoulder to the other.</li>\n");
+        sb.Append("</ul>\n");
+        Table(sb, "Tops - centimeters", cm);
+        Table(sb, "Tops - inches", inches);
+        sb.Append("<h2>Still not sure?</h2>\n<p>If you're between two sizes, size up for a relaxed fit or size down for a closer one. You can also ask Fitzy (our chat assistant) or <a href=\"/contact\">contact us</a> and we'll help you pick.</p>\n");
+
+        var jsonLd = BuildWebPageJsonLd("Size guide", pageUrl);
+        return Content(BuildHtml("Size guide | The Auth Fit", description, $"{site}/assets/brand/logo-black.png", pageUrl, sb.ToString(), jsonLd), "text/html");
+    }
+
+    private static string BuildWebPageJsonLd(string title, string pageUrl)
+    {
+        var webPageJsonLd = new Dictionary<string, object?>
+        {
+            ["@context"] = "https://schema.org",
+            ["@type"] = "WebPage",
+            ["name"] = title,
+            ["url"] = pageUrl
+        };
+        return $"<script type=\"application/ld+json\">{JsonSerializer.Serialize(webPageJsonLd, JsonOpts)}</script>";
     }
 
     private string? ToAbsolute(string? url)
