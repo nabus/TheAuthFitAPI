@@ -23,7 +23,7 @@ public class ProductQuestionsController : ControllerBase
 
     private Guid CurrentUserId => Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
-    /// <summary>"Naveen Bangwal" -> "Naveen B." - same convention as ReviewsController.DisplayName,
+    /// <summary>"Jane Doe" -> "Jane D." - same convention as ReviewsController.DisplayName,
     /// duplicated rather than shared across controllers to avoid an awkward cross-controller
     /// dependency for one static helper.</summary>
     private static string DisplayName(string? fullName)

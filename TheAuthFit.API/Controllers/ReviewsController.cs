@@ -50,7 +50,7 @@ public class ReviewsController : ControllerBase
     private string[] EligibleStatuses() =>
         _config.GetValue<bool>("Reviews:RequireDelivered", true) ? new[] { "DELIVERED" } : PurchasedStatuses;
 
-    /// <summary>"Naveen Bangwal" -> "Naveen B." so full names aren't shown publicly.</summary>
+    /// <summary>"Jane Doe" -> "Jane D." so full names aren't shown publicly.</summary>
     public static string DisplayName(string? fullName)
     {
         if (string.IsNullOrWhiteSpace(fullName)) return "Customer";
