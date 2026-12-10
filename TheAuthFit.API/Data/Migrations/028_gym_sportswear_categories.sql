@@ -1,10 +1,12 @@
--- Adds product-type categories for the brand's gym wear / sportswear / fitness wear pivot.
--- The existing categories (Men, Women, Kids, Unisex, Accessories - from 002_seed.sql) are
--- demographic, not product-type, and stay as-is; these are additive, alongside them, so a
--- product can still be tagged "Men" + "Gym Wear" at once (product_categories is many-to-many).
+-- Adds product-TYPE categories for the brand's gym wear / sportswear / yoga pivot. These are a
+-- second, independent dimension from the existing demographic categories (Men, Women, Kids,
+-- Unisex, Accessories - from 002_seed.sql), which stay as-is: a product is tagged with one of
+-- each ("Men" + "Gym Wear", say) via the same many-to-many product_categories table - there is no
+-- parent/child relationship between the two dimensions, and the frontend's Shop page filters on
+-- them independently (see ProductsController.cs's `type` query param, separate from `category`).
 INSERT INTO categories (name, slug) VALUES
  ('Gym Wear', 'gym-wear'),
  ('Sportswear', 'sportswear'),
- ('Fitness Wear', 'fitness-wear'),
+ ('Yoga', 'yoga'),
  ('Gear & Accessories', 'gear-accessories')
 ON CONFLICT DO NOTHING;

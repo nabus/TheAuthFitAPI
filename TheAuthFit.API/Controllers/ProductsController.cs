@@ -49,16 +49,29 @@ public class ProductsController : ControllerBase
     /// <summary>
     /// Shared by List() and FilterOptions() so the two can never drift apart - FilterOptions
     /// needs to compute the price range and available colors for exactly the same set of
-    /// products that List() would return for this category/search, just without the price/
+    /// products that List() would return for this category/type/search, just without the price/
     /// color filters themselves (so picking a color doesn't shrink the color checklist down
     /// to just itself).
+    ///
+    /// "category" and "type" are two independent filter dimensions over the same
+    /// product_categories tagging - "category" is who it's for (Men/Women/Unisex/Accessories),
+    /// "type" is what it is (Gym Wear/Sportswear/Yoga/Gear & Accessories). A product can be
+    /// tagged with one of each ("Men" + "Gym Wear") and both filters AND together, same as the
+    /// price/color/size/brand filters below - there's no parent/child relationship between them
+    /// in the categories table, just two tags on the same row.
     /// </summary>
-    private IQueryable<Product> FilterByCategoryAndSearch(IQueryable<Product> query, string? category, string? search)
+    private IQueryable<Product> FilterByCategoryAndSearch(IQueryable<Product> query, string? category, string? type, string? search)
     {
         if (!string.IsNullOrWhiteSpace(category))
         {
             var slugsToMatch = ExpandCategoryFilter(category);
             query = query.Where(p => p.Categories.Any(c => slugsToMatch.Contains(c.Slug)));
+        }
+
+        if (!string.IsNullOrWhiteSpace(type))
+        {
+            var typeSlug = type.ToLowerInvariant();
+            query = query.Where(p => p.Categories.Any(c => c.Slug == typeSlug));
         }
 
         if (!string.IsNullOrWhiteSpace(search))
@@ -156,7 +169,7 @@ public class ProductsController : ControllerBase
     }
 
     [HttpGet]
-    public async Task<IActionResult> List([FromQuery] string? category, [FromQuery] string? search,
+    public async Task<IActionResult> List([FromQuery] string? category, [FromQuery] string? type, [FromQuery] string? search,
         [FromQuery] decimal? minPrice, [FromQuery] decimal? maxPrice, [FromQuery] string? colors,
         [FromQuery] string? sizes, [FromQuery] string? brands, [FromQuery] double? minRating,
         [FromQuery] int page = 1, [FromQuery] int pageSize = 24)
@@ -165,7 +178,7 @@ public class ProductsController : ControllerBase
             .Include(p => p.Variants).Include(p => p.Categories)
             .Where(p => p.IsActive).AsQueryable();
 
-        query = FilterByCategoryAndSearch(query, category, search);
+        query = FilterByCategoryAndSearch(query, category, type, search);
 
         // Filtered against the effective price - what the shopper actually pays - not the
         // pre-discount BasePrice, so the slider matches what's shown on the card.
@@ -253,9 +266,9 @@ public class ProductsController : ControllerBase
     /// from the checklist.
     /// </summary>
     [HttpGet("filter-options")]
-    public async Task<IActionResult> FilterOptions([FromQuery] string? category, [FromQuery] string? search)
+    public async Task<IActionResult> FilterOptions([FromQuery] string? category, [FromQuery] string? type, [FromQuery] string? search)
     {
-        var query = FilterByCategoryAndSearch(_db.Products.Where(p => p.IsActive), category, search);
+        var query = FilterByCategoryAndSearch(_db.Products.Where(p => p.IsActive), category, type, search);
 
         var prices = await query.Select(p => p.DiscountPrice ?? p.BasePrice).ToListAsync();
         var minPrice = prices.Count > 0 ? prices.Min() : 0m;
@@ -358,7 +371,7 @@ public class ProductsController : ControllerBase
             .Take(4)
             .ToList();
 
-        var productQuery = FilterByCategoryAndSearch(_db.Products.Where(p => p.IsActive), null, query);
+        var productQuery = FilterByCategoryAndSearch(_db.Products.Where(p => p.IsActive), null, null, query);
         var totalCount = await productQuery.CountAsync();
 
         var previewRaw = await productQuery

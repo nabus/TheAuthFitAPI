@@ -79,12 +79,12 @@ public class SeoController : ControllerBase
         sb.Append("# The Auth Fit\n\n");
         sb.Append("> Gym wear, sportswear and gear built for how you actually train. Fabrics that hold up through every rep, sizing that doesn't lie.\n\n");
         sb.Append("The Auth Fit is an Indian gym wear and sportswear e-commerce store selling training-ready ");
-        sb.Append("basics - gym wear, sportswear, fitness wear, and gear and accessories cut to fit the way they're sized.\n\n");
+        sb.Append("basics - gym wear, sportswear, yoga wear, and gear and accessories cut to fit the way they're sized.\n\n");
 
         sb.Append("## Browsing\n");
         sb.Append($"- Shop the full catalogue: {site}/shop\n");
-        sb.Append($"- Browse by category: {site}/shop?category=<slug> - gym-wear, sportswear, fitness-wear, ");
-        sb.Append("gear-accessories, plus men/women/kids/unisex/accessories\n");
+        sb.Append($"- Browse by type: {site}/shop?type=<slug> - gym-wear, sportswear, yoga, gear-accessories\n");
+        sb.Append($"- Browse by category: {site}/shop?category=<slug> - men, women, unisex, accessories\n");
         sb.Append($"- A specific product: {site}/product/<slug>\n");
         sb.Append($"- Gift cards: {site}/gift-cards\n");
         sb.Append($"- Journal (training notes, fit guides): {site}/blog\n\n");
