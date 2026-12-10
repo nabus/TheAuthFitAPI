@@ -66,7 +66,14 @@ public class NotificationService : INotificationService
                 Credentials = new NetworkCredential(_config["Email:Username"], _config["Email:Password"]),
                 EnableSsl = true
             };
-            var mail = new MailMessage(_config["Email:FromAddress"]!, to, subject, body);
+            var mail = new MailMessage(_config["Email:FromAddress"]!, to, subject, body)
+            {
+                // The MailMessage(from, to, subject, body) constructor defaults IsBodyHtml to
+                // false - without this every caller's HTML body (gift cards, campaigns, digests,
+                // all built with <p>/<table> markup) was being sent as literal plain text, so
+                // recipients saw raw tags instead of a rendered email.
+                IsBodyHtml = true
+            };
             // Lets the recipient just hit "Reply" in their mail client and land on the actual
             // sender's address (e.g. a Contact-us submitter) instead of the shared From address -
             // never set from anything other than a caller-supplied, already-validated address.

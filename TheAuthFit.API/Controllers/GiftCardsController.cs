@@ -54,6 +54,27 @@ public class GiftCardsController : ControllerBase
         throw new InvalidOperationException("Could not generate a unique gift card code.");
     }
 
+    /// <summary>The cards THIS user has bought (not cards gifted to them - there's no concept
+    /// of "my received cards" since redemption is just by code at checkout, same as a coupon).
+    /// Newest first; balance is the live SUM() over each card's ledger, same as every other
+    /// gift card read in this codebase.</summary>
+    [HttpGet("mine")]
+    [Authorize(Policy = "CustomerOnly")]
+    public async Task<IActionResult> Mine()
+    {
+        var cards = await _db.GiftCards.Where(g => g.PurchasedByUserId == CurrentUserId)
+            .OrderByDescending(g => g.CreatedAt).ToListAsync();
+        var cardIds = cards.Select(c => c.Id).ToList();
+        var balances = await _db.GiftCardTransactions.Where(t => cardIds.Contains(t.GiftCardId))
+            .GroupBy(t => t.GiftCardId).Select(g => new { g.Key, Balance = g.Sum(t => t.Amount) })
+            .ToDictionaryAsync(x => x.Key, x => x.Balance);
+
+        var items = cards.Select(c => new MyGiftCardListItemDto(
+            c.Id, c.Code, c.InitialValue, balances.GetValueOrDefault(c.Id, 0), c.Status,
+            c.RecipientEmail, c.RecipientName, c.Message, c.ExpiresAt, c.CreatedAt)).ToList();
+        return Ok(items);
+    }
+
     [HttpPost("purchase")]
     [Authorize(Policy = "CustomerOnly")]
     public async Task<IActionResult> Purchase(GiftCardPurchaseRequest req)
@@ -111,12 +132,13 @@ public class GiftCardsController : ControllerBase
         {
             var buyer = await _db.Users.FindAsync(CurrentUserId);
             var fromLine = string.IsNullOrWhiteSpace(giftCard.SenderName) ? (buyer?.FullName ?? "A friend") : giftCard.SenderName;
-            var messageLine = string.IsNullOrWhiteSpace(giftCard.Message) ? "" : $"<p style=\"font-style:italic\">\"{System.Net.WebUtility.HtmlEncode(giftCard.Message)}\"</p>";
-            var body = $@"<p>Hi {System.Net.WebUtility.HtmlEncode(giftCard.RecipientName ?? "there")},</p>
-<p>{System.Net.WebUtility.HtmlEncode(fromLine)} sent you a The Auth Fit gift card worth Rs. {giftCard.InitialValue:0}!</p>
-{messageLine}
-<p style=""font-size:20px;font-weight:bold;letter-spacing:1px"">{giftCard.Code}</p>
-<p>Enter this code at checkout on theauthfit.com to redeem it. It's valid until {giftCard.ExpiresAt:MMMM d, yyyy}.</p>";
+            var body = BuildGiftCardEmailHtml(
+                recipientName: giftCard.RecipientName,
+                fromLine: fromLine,
+                amount: giftCard.InitialValue,
+                code: giftCard.Code,
+                message: giftCard.Message,
+                expiresAt: giftCard.ExpiresAt);
             await _notifications.SendEmailAsync(giftCard.RecipientEmail!, "You've received a The Auth Fit gift card!", body);
         }
         catch (Exception ex)
@@ -128,6 +150,89 @@ public class GiftCardsController : ControllerBase
         }
 
         return Ok(new { message = "Gift card purchased and sent.", giftCard.Code });
+    }
+
+    /// <summary>
+    /// Renders the gift card as an actual card graphic rather than a plain paragraph list - a
+    /// dark gradient panel with the amount and code as the visual centerpiece. Built with a
+    /// table-based layout and inline styles throughout (no &lt;style&gt; block, no border-radius
+    /// reliance for correctness) because that's what survives Outlook/Gmail's stripped-down HTML
+    /// rendering; the rounded corners are a progressive-enhancement nicety for clients that do
+    /// support them; every variable piece of recipient-controlled or sender-controlled text is
+    /// HTML-encoded before being spliced in.
+    /// </summary>
+    private static string BuildGiftCardEmailHtml(string? recipientName, string fromLine, decimal amount, string code, string? message, DateTime expiresAt)
+    {
+        var enc = System.Net.WebUtility.HtmlEncode;
+        var greetingName = enc(string.IsNullOrWhiteSpace(recipientName) ? "there" : recipientName);
+        var fromEncoded = enc(fromLine);
+        var messageBlock = string.IsNullOrWhiteSpace(message) ? "" : $@"
+          <tr>
+            <td style=""padding:0 8px 28px 8px;"">
+              <table role=""presentation"" width=""100%"" cellpadding=""0"" cellspacing=""0"" style=""background:#f7f5f0;border-radius:10px;"">
+                <tr>
+                  <td style=""padding:18px 22px;font-family:Georgia,'Times New Roman',serif;font-size:15px;line-height:1.6;color:#4a4a4a;font-style:italic;"">
+                    &ldquo;{enc(message)}&rdquo;
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>";
+
+        return $@"
+<table role=""presentation"" width=""100%"" cellpadding=""0"" cellspacing=""0"" style=""background:#f0ede6;padding:32px 0;font-family:Arial,Helvetica,sans-serif;"">
+  <tr>
+    <td align=""center"">
+      <table role=""presentation"" width=""520"" cellpadding=""0"" cellspacing=""0"" style=""width:520px;max-width:92vw;"">
+        <tr>
+          <td style=""padding:0 8px 18px 8px;font-size:15px;color:#2b2b2b;"">
+            Hi {greetingName},<br/>
+            <strong>{fromEncoded}</strong> sent you a The Auth Fit gift card.
+          </td>
+        </tr>
+        <tr>
+          <td style=""padding:0 8px;"">
+            <table role=""presentation"" width=""100%"" cellpadding=""0"" cellspacing=""0"" style=""background:linear-gradient(135deg,#1b1b2f 0%,#3a2d52 55%,#5a3a66 100%);background-color:#2a2140;border-radius:18px;overflow:hidden;"">
+              <tr>
+                <td style=""padding:30px 32px 22px 32px;"">
+                  <table role=""presentation"" width=""100%"" cellpadding=""0"" cellspacing=""0"">
+                    <tr>
+                      <td style=""font-family:Arial,Helvetica,sans-serif;font-size:12px;letter-spacing:3px;color:#d8c9ee;text-transform:uppercase;"">The Auth Fit</td>
+                      <td align=""right"" style=""font-family:Arial,Helvetica,sans-serif;font-size:12px;letter-spacing:2px;color:#d8c9ee;text-transform:uppercase;"">Gift Card</td>
+                    </tr>
+                  </table>
+                </td>
+              </tr>
+              <tr>
+                <td style=""padding:0 32px;"">
+                  <div style=""font-family:Arial,Helvetica,sans-serif;font-size:42px;font-weight:bold;color:#ffffff;letter-spacing:1px;"">&#8377;{amount:0}</div>
+                </td>
+              </tr>
+              <tr>
+                <td style=""padding:26px 32px 30px 32px;"">
+                  <table role=""presentation"" cellpadding=""0"" cellspacing=""0"" style=""background:rgba(255,255,255,0.12);border:1px dashed rgba(255,255,255,0.55);border-radius:10px;width:100%;"">
+                    <tr>
+                      <td align=""center"" style=""padding:14px 10px;font-family:'Courier New',monospace;font-size:22px;font-weight:bold;letter-spacing:3px;color:#ffffff;"">
+                        {code}
+                      </td>
+                    </tr>
+                  </table>
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+        {messageBlock}
+        <tr>
+          <td style=""padding:0 8px;font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;color:#4a4a4a;"">
+            Enter this code at checkout on <a href=""https://theauthfit.com"" style=""color:#5a3a66;font-weight:bold;"">theauthfit.com</a> to redeem it.
+            It's valid until <strong>{expiresAt:MMMM d, yyyy}</strong>.
+          </td>
+        </tr>
+      </table>
+    </td>
+  </tr>
+</table>";
     }
 
     /// <summary>Anonymous, code-only balance check - also used by the checkout page before it

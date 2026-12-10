@@ -339,6 +339,12 @@ public record VerifyGiftCardPaymentRequest(Guid GiftCardId, string RazorpayOrder
 /// purchased or received the card.</summary>
 public record GiftCardBalanceDto(bool Found, string? Code, decimal Balance, string? Status, DateTime? ExpiresAt);
 public record GiftCardTransactionDto(long Id, string Type, decimal Amount, string? Description, DateTime CreatedAt, string? OrderNumber);
+/// <summary>A customer's own "my gift cards" list - only cards THEY purchased (GiftCard.
+/// PurchasedByUserId == current user), not cards gifted to them, since redeeming is still by
+/// code at checkout regardless of who holds it. Balance is the live SUM(), same as every other
+/// gift card read.</summary>
+public record MyGiftCardListItemDto(Guid Id, string Code, decimal InitialValue, decimal Balance, string Status,
+    string? RecipientEmail, string? RecipientName, string? Message, DateTime? ExpiresAt, DateTime CreatedAt);
 public record AdminGiftCardListItemDto(Guid Id, string Code, decimal InitialValue, decimal Balance, string Status,
     string? RecipientEmail, string? RecipientName, string? PurchasedByPhone, DateTime? ExpiresAt, DateTime CreatedAt);
 public record AdminIssueGiftCardRequest(decimal Amount, string RecipientEmail, string? RecipientName, string Reason, DateTime? ExpiresAt = null);
