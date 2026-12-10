@@ -158,7 +158,7 @@ public class ProductsController : ControllerBase
     [HttpGet]
     public async Task<IActionResult> List([FromQuery] string? category, [FromQuery] string? search,
         [FromQuery] decimal? minPrice, [FromQuery] decimal? maxPrice, [FromQuery] string? colors,
-        [FromQuery] string? sizes,
+        [FromQuery] string? sizes, [FromQuery] string? brands, [FromQuery] double? minRating,
         [FromQuery] int page = 1, [FromQuery] int pageSize = 24)
     {
         var query = _db.Products.Include(p => p.Images).Include(p => p.Brand)
@@ -179,6 +179,24 @@ public class ProductsController : ControllerBase
         var sizeIds = ParseSizeIds(sizes);
         if (sizeIds.Length > 0)
             query = query.Where(p => p.Variants.Any(v => v.IsActive && v.SizeLookupId != null && sizeIds.Contains(v.SizeLookupId.Value)));
+
+        var brandIds = ParseLookupIds(brands);
+        if (brandIds.Length > 0)
+            query = query.Where(p => p.BrandId != null && brandIds.Contains(p.BrandId.Value));
+
+        // minRating has no direct nav property to filter on (Product.Reviews doesn't exist -
+        // ratings live in the separate ProductReviews table, aggregated elsewhere via
+        // GetRatingStats' cached dictionary). A correlated subquery here is the one place that
+        // dictionary doesn't help, since it needs to run inside the SQL WHERE before paging.
+        if (minRating.HasValue)
+        {
+            var qualifyingProductIds = _db.ProductReviews
+                .Where(r => r.IsVisible)
+                .GroupBy(r => r.ProductId)
+                .Where(g => g.Average(r => (double)r.Rating) >= minRating.Value)
+                .Select(g => g.Key);
+            query = query.Where(p => qualifyingProductIds.Contains(p.Id));
+        }
 
         var raw = await query
             .OrderByDescending(p => p.CreatedAt)
@@ -206,6 +224,7 @@ public class ProductsController : ControllerBase
                     ?? p.Images.OrderBy(i => i.SortOrder).Select(i => i.ColorLookupId).FirstOrDefault(),
                 p.BasePrice, p.DiscountPrice, BrandName = p.Brand != null ? p.Brand.Name : null,
                 InStock = p.Variants.Any(v => v.IsActive && v.StockQty > 0),
+                TotalStockQty = p.Variants.Where(v => v.IsActive).Sum(v => (int?)v.StockQty) ?? 0,
                 CategorySlugs = p.Categories.Select(c => c.Slug)
             })
             .ToListAsync();
@@ -220,7 +239,7 @@ public class ProductsController : ControllerBase
                 p.Id, p.Name, p.Slug, p.PrimaryImageUrl, p.PrimaryColorLookupId, p.BasePrice, p.DiscountPrice,
                 p.BrandName, p.InStock, ComputeIsUnisex(p.CategorySlugs),
                 rating.Count > 0 ? Math.Round(rating.Average, 1) : null, rating.Count,
-                bestsellers.Contains(p.Id));
+                bestsellers.Contains(p.Id), p.TotalStockQty);
         }).ToList();
 
         return Ok(items);
@@ -264,7 +283,15 @@ public class ProductsController : ControllerBase
             .Select(l => new LookupValueDto(l.Id, l.Code, l.Label, l.SortOrder, l.IsActive, l.SwatchHex))
             .ToListAsync();
 
-        return Ok(new ProductFilterOptionsDto(minPrice, maxPrice, colors, sizes));
+        var brands = await query
+            .Where(p => p.BrandId != null && p.Brand!.IsActive)
+            .Select(p => new { p.Brand!.Id, p.Brand.Name })
+            .Distinct()
+            .OrderBy(b => b.Name)
+            .Select(b => new BrandOptionDto(b.Id, b.Name))
+            .ToListAsync();
+
+        return Ok(new ProductFilterOptionsDto(minPrice, maxPrice, colors, sizes, brands));
     }
 
     /// <summary>
@@ -378,6 +405,7 @@ public class ProductsController : ControllerBase
                     ?? p.Images.OrderBy(i => i.SortOrder).Select(i => i.ColorLookupId).FirstOrDefault(),
                 p.BasePrice, p.DiscountPrice, BrandName = p.Brand != null ? p.Brand.Name : null,
                 InStock = p.Variants.Any(v => v.IsActive && v.StockQty > 0),
+                TotalStockQty = p.Variants.Where(v => v.IsActive).Sum(v => (int?)v.StockQty) ?? 0,
                 CategoryIds = p.Categories.Select(c => c.Id).ToList(),
                 CategorySlugs = p.Categories.Select(c => c.Slug).ToList()
             })
@@ -400,7 +428,7 @@ public class ProductsController : ControllerBase
                 p.Id, p.Name, p.Slug, p.PrimaryImageUrl, p.PrimaryColorLookupId, p.BasePrice, p.DiscountPrice,
                 p.BrandName, p.InStock, ComputeIsUnisex(p.CategorySlugs),
                 rating.Count > 0 ? Math.Round(rating.Average, 1) : null, rating.Count,
-                bestsellers.Contains(p.Id));
+                bestsellers.Contains(p.Id), p.TotalStockQty);
         }).ToList();
 
         return Ok(items);
@@ -426,7 +454,8 @@ public class ProductsController : ControllerBase
                 .Select(i => new ProductImageDto(i.ImageUrl, i.CardUrl, i.ThumbUrl, i.ColorLookupId)).ToList(),
             p.Variants.Where(v => v.IsActive).Select(v => new ProductVariantDto(
                 v.Id, v.SizeLookup?.Code, v.ColorLookupId, v.ColorLookup?.Label, v.ColorLookup?.SwatchHex,
-                v.PriceOverride ?? p.DiscountPrice ?? p.BasePrice, v.StockQty, v.IsActive)).ToList());
+                v.PriceOverride ?? p.DiscountPrice ?? p.BasePrice, v.StockQty, v.IsActive,
+                v.AllowPreorder, v.PreorderEta)).ToList());
 
         return Ok(dto);
     }

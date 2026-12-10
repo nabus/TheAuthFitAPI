@@ -48,6 +48,20 @@
     "ToAddress": "support@theauthfit.com"
   },
 
+  // Must be a Docker volume mounted into the api container (see docker-compose.yml) so these
+  // keys - and every wishlist share link encrypted with them - survive a redeploy/restart.
+  "DataProtection": {
+    "KeysPath": "/app/keys"
+  },
+
+  // Once-daily email listing every variant at/below its ReorderLevel - see LowStockDigestService.
+  // RecipientEmail falls back to Contact:ToAddress then Business:SupportEmail if left blank.
+  "LowStockDigest": {
+    "Enabled": true,
+    "SendHourUtc": 6,
+    "RecipientEmail": ""
+  },
+
   "Sms": {
     "Provider": "MSG91",
     "AuthKey": "REPLACE_ME",

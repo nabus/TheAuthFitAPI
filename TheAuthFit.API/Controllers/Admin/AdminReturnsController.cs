@@ -92,7 +92,8 @@ public class AdminReturnsController : ControllerBase
                 r.Reason, r.Description, r.Status, r.AdminNotes, r.CreatedAt, r.OrderItem.LineTotal,
                 r.RefundId, r.RefundedAmount, r.RefundedAt,
                 r.Photos.OrderBy(p => p.SortOrder).Select(p => p.Url).ToList(),
-                r.PickupStatus, r.PickupAwbCode, r.PickupCourierName, r.PickupScheduledAt, r.PickupError);
+                r.PickupStatus, r.PickupAwbCode, r.PickupCourierName, r.PickupScheduledAt, r.PickupError,
+                r.Type, r.ExchangeToSizeSnapshot, r.ExchangeToColorSnapshot, r.ExchangeToVariantId);
         });
 
         return Ok(new { items = dtos, totalCount, page, pageSize });
@@ -107,6 +108,12 @@ public class AdminReturnsController : ControllerBase
         var validStatuses = new[] { "PENDING", "APPROVED", "REJECTED", "COMPLETED" };
         if (!validStatuses.Contains(req.Status))
             return BadRequest(new { message = "Invalid status." });
+
+        // An exchange can only reach COMPLETED through CompleteExchange below, which does the
+        // actual stock swap - marking it complete here would leave the shopper still owed a
+        // size/color swap with nothing recorded against the variants.
+        if (req.Status == "COMPLETED" && returnRequest.Type == "EXCHANGE")
+            return BadRequest(new { message = "Use the exchange action to complete this request - it swaps the stock between variants." });
 
         returnRequest.Status = req.Status;
         if (!string.IsNullOrWhiteSpace(req.AdminNotes)) returnRequest.AdminNotes = req.AdminNotes;
@@ -298,5 +305,57 @@ public class AdminReturnsController : ControllerBase
         }
 
         return Ok(new { refundId, amount });
+    }
+
+    /// <summary>
+    /// Resolves an APPROVED exchange request: swaps the order line onto the requested variant
+    /// and moves stock between the two variants (no payment involved - price differences, if
+    /// any, aren't charged or refunded here, same simplicity trade-off as the rest of the
+    /// quantity-discount/preorder work this session). Re-reads the live target variant's stock
+    /// rather than trusting the snapshot taken when the shopper first asked, since stock can
+    /// move between request and resolution. Mirrors OrdersController's own preorder gate: a
+    /// variant with AllowPreorder can still be exchanged into even at zero stock, going negative
+    /// the same way a fresh preorder sale would.
+    /// </summary>
+    [HttpPost("{id}/complete-exchange")]
+    public async Task<IActionResult> CompleteExchange(Guid id)
+    {
+        var returnRequest = await _db.ReturnRequests.Include(r => r.OrderItem)
+            .FirstOrDefaultAsync(r => r.Id == id);
+        if (returnRequest is null) return NotFound();
+
+        if (returnRequest.Type != "EXCHANGE")
+            return BadRequest(new { message = "This request isn't an exchange." });
+        if (returnRequest.Status != "APPROVED")
+            return BadRequest(new { message = "Only an APPROVED exchange can be completed." });
+        if (returnRequest.ExchangeToVariantId is null || returnRequest.OrderItem is null)
+            return BadRequest(new { message = "This exchange is missing its target variant or order item." });
+
+        var oldVariant = await _db.ProductVariants.FindAsync(returnRequest.OrderItem.VariantId);
+        var newVariant = await _db.ProductVariants
+            .Include(v => v.SizeLookup).Include(v => v.ColorLookup)
+            .FirstOrDefaultAsync(v => v.Id == returnRequest.ExchangeToVariantId);
+
+        if (oldVariant is null || newVariant is null)
+            return BadRequest(new { message = "Original or target variant record is missing." });
+
+        var quantity = returnRequest.OrderItem.Quantity;
+        if (newVariant.StockQty < quantity && !newVariant.AllowPreorder)
+            return BadRequest(new { message = $"{newVariant.SizeLookup?.Label} / {newVariant.ColorLookup?.Label} doesn't have enough stock for this exchange." });
+
+        newVariant.StockQty -= quantity;
+        oldVariant.StockQty += quantity; // restock the item being returned
+
+        returnRequest.OrderItem.VariantId = newVariant.Id;
+        returnRequest.OrderItem.SizeSnapshot = newVariant.SizeLookup?.Label;
+        returnRequest.OrderItem.ColorSnapshot = newVariant.ColorLookup?.Label;
+        returnRequest.OrderItem.IsPreorder = newVariant.StockQty < 0;
+
+        returnRequest.Status = "COMPLETED";
+        returnRequest.ResolvedAt = DateTime.UtcNow;
+
+        await _db.SaveChangesAsync();
+
+        return Ok(new { size = newVariant.SizeLookup?.Label, color = newVariant.ColorLookup?.Label });
     }
 }

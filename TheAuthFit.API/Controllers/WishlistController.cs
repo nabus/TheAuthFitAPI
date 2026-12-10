@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TheAuthFit.API.Data;
@@ -19,24 +20,76 @@ namespace TheAuthFit.API.Controllers;
 public class WishlistController : ControllerBase
 {
     private readonly ApplicationDbContext _db;
-    public WishlistController(ApplicationDbContext db) => _db = db;
+    private readonly IDataProtector _shareProtector;
+    private readonly IConfiguration _config;
+
+    public WishlistController(ApplicationDbContext db, IDataProtectionProvider dataProtection, IConfiguration config)
+    {
+        _db = db;
+        _config = config;
+        // Purpose string scopes this protector so a token minted here can never be replayed
+        // against some other feature that also happens to use Data Protection down the line.
+        _shareProtector = dataProtection.CreateProtector("TheAuthFit.WishlistShare.v1");
+    }
 
     private Guid CurrentUserId => Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
     [HttpGet]
-    public async Task<IActionResult> List()
+    public async Task<IActionResult> List() => Ok(await GetWishlistItems(CurrentUserId));
+
+    /// <summary>
+    /// Mints (or re-mints - it's deterministic, not stored) a shareable link to this shopper's
+    /// own wishlist. The token is just their user id, encrypted with the server's Data
+    /// Protection keys - nobody can forge or read one without the server's keys, and nothing
+    /// needs to be persisted to issue or revoke... except there's no revoke: short of rotating
+    /// the server's keys (which would also break auth cookies etc.), a link shared once works
+    /// until the account itself is deleted. Fine for a casual "look what I'm eyeing" share.
+    /// </summary>
+    [HttpGet("share-link")]
+    public IActionResult ShareLink()
     {
-        var saved = await _db.WishlistItems.Where(w => w.UserId == CurrentUserId)
+        var token = _shareProtector.Protect(CurrentUserId.ToString());
+        // Same config key ReferralsController already uses for its own shareable links -
+        // Referrals:StorefrontBaseUrl should be set to the real storefront domain in production.
+        var siteUrl = (_config["Referrals:StorefrontBaseUrl"] ?? _config["PublicBaseUrl"] ?? "").TrimEnd('/');
+        return Ok(new WishlistShareLinkDto(token, $"{siteUrl}/wishlist/shared/{token}"));
+    }
+
+    /// <summary>
+    /// Public, read-only view of someone else's wishlist via a link they shared - no login, and
+    /// nothing here lets the viewer add/remove items or learn the owner's name/email/phone.
+    /// An invalid, tampered, or expired-key token just 404s rather than erroring, since a stale
+    /// shared link is an entirely unremarkable thing to land on.
+    /// </summary>
+    [HttpGet("shared/{token}")]
+    [AllowAnonymous]
+    public async Task<IActionResult> Shared(string token)
+    {
+        Guid userId;
+        try
+        {
+            userId = Guid.Parse(_shareProtector.Unprotect(token));
+        }
+        catch
+        {
+            return NotFound();
+        }
+        return Ok(await GetWishlistItems(userId));
+    }
+
+    private async Task<List<WishlistItemDto>> GetWishlistItems(Guid userId)
+    {
+        var saved = await _db.WishlistItems.Where(w => w.UserId == userId)
             .OrderByDescending(w => w.CreatedAt)
             .Select(w => new { w.ProductId, w.CreatedAt })
             .ToListAsync();
-        if (saved.Count == 0) return Ok(new List<WishlistItemDto>());
+        if (saved.Count == 0) return new List<WishlistItemDto>();
 
         var ids = saved.Select(s => s.ProductId).ToList();
         var products = await _db.Products.Include(p => p.Images).Include(p => p.Variants)
             .Where(p => ids.Contains(p.Id)).ToDictionaryAsync(p => p.Id, p => p);
 
-        var items = saved
+        return saved
             .Where(s => products.ContainsKey(s.ProductId))
             .Select(s =>
             {
@@ -49,7 +102,6 @@ public class WishlistController : ControllerBase
                     s.CreatedAt);
             })
             .ToList();
-        return Ok(items);
     }
 
     /// <summary>Just the product ids - cheap enough to fetch once on login and keep client-side

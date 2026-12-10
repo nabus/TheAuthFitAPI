@@ -138,4 +138,78 @@ public class AdminUploadsController : ControllerBase
             });
         }
     }
+
+    // width, height, per named variant - wide 16:9 for a hero cover image, plus a smaller
+    // thumb for list cards (AdminBlogController/BlogController).
+    private static readonly (string Name, int Width, int Height)[] BlogVariants =
+    {
+        ("cover", 1600, 900),
+        ("thumb", 600, 400)
+    };
+
+    [HttpPost("blog-image")]
+    [RequestSizeLimit(MaxUploadSizeBytes)]
+    public async Task<IActionResult> UploadBlogImage(IFormFile file)
+    {
+        if (file is null || file.Length == 0)
+            return BadRequest(new { message = "No file was uploaded." });
+
+        if (file.Length > MaxUploadSizeBytes)
+            return BadRequest(new { message = "Image must be 8 MB or smaller." });
+
+        var extension = Path.GetExtension(file.FileName);
+        if (!AllowedExtensions.Contains(extension))
+            return BadRequest(new { message = "Only JPG, PNG, or WEBP images are allowed." });
+
+        Image original;
+        try
+        {
+            using var inputStream = file.OpenReadStream();
+            original = await Image.LoadAsync(inputStream);
+        }
+        catch (UnknownImageFormatException)
+        {
+            return BadRequest(new { message = "That file isn't a readable image - it may be corrupted or not actually a photo." });
+        }
+
+        using (original)
+        {
+            if (original.Width < MinDimensionPx || original.Height < MinDimensionPx)
+            {
+                return BadRequest(new
+                {
+                    message = $"Image is too small ({original.Width}x{original.Height}px). " +
+                              $"Please upload a photo at least {MinDimensionPx}x{MinDimensionPx}px so it stays sharp once cropped."
+                });
+            }
+
+            var webRoot = _env.WebRootPath ?? Path.Combine(_env.ContentRootPath, "wwwroot");
+            var imageId = Guid.NewGuid();
+            var uploadDir = Path.Combine(webRoot, "uploads", "blog", imageId.ToString());
+            Directory.CreateDirectory(uploadDir);
+
+            var publicBaseUrl = _config["PublicBaseUrl"];
+            var baseUrl = string.IsNullOrWhiteSpace(publicBaseUrl)
+                ? $"{Request.Scheme}://{Request.Host}"
+                : publicBaseUrl.TrimEnd('/');
+
+            var urls = new Dictionary<string, string>();
+            foreach (var (name, width, height) in BlogVariants)
+            {
+                using var clone = original.Clone(ctx => ctx.Resize(new ResizeOptions
+                {
+                    Mode = ResizeMode.Crop,
+                    Size = new Size(width, height),
+                    Position = AnchorPositionMode.Center
+                }));
+
+                var fileName = $"{name}.jpg";
+                var fullPath = Path.Combine(uploadDir, fileName);
+                await clone.SaveAsJpegAsync(fullPath, new JpegEncoder { Quality = 85 });
+                urls[name] = $"{baseUrl}/uploads/blog/{imageId}/{fileName}";
+            }
+
+            return Ok(new { coverUrl = urls["cover"], thumbUrl = urls["thumb"] });
+        }
+    }
 }

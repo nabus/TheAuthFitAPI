@@ -53,7 +53,7 @@ public class CartController : ControllerBase
         var cart = await GetOrCreateCart(sessionId);
         var variant = await _db.ProductVariants.FindAsync(req.VariantId);
         if (variant is null) return NotFound("Variant not found.");
-        if (variant.StockQty < req.Quantity) return BadRequest("Not enough stock available.");
+        if (variant.StockQty < req.Quantity && !variant.AllowPreorder) return BadRequest("Not enough stock available.");
 
         var existing = await _db.CartItems.FirstOrDefaultAsync(i => i.CartId == cart.Id && i.VariantId == req.VariantId);
         if (existing != null)

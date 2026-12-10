@@ -30,13 +30,22 @@ public record AppLogDetailDto(long Id, DateTime OccurredAt, string Level, string
     string? ExceptionType, string? StackTrace, string? RequestMethod, string? RequestPath);
 
 // ---------- Admin: Users ----------
+/// <summary>Computed, not stored - see AdminUsersController.ComputeSegment for the exact rule.
+/// NO_ORDERS (never bought), NEW (exactly one order), REPEAT (2+ orders), VIP (5+ orders or
+/// Rs. 20,000+ lifetime spend), AT_RISK (has ordered before but nothing in 90+ days - this one
+/// takes priority over VIP/REPEAT/NEW, so a lapsed VIP or repeat customer shows as AT_RISK, not
+/// VIP/REPEAT, since re-engaging them is the more actionable signal).</summary>
 public record AdminUserListItemDto(Guid Id, string Phone, string? Email, string? FullName, bool PhoneVerified,
     bool EmailVerified, DateTime CreatedAt, string Status, string? StatusReason, DateTime? StatusChangedAt,
-    string? StatusChangedBy, int OrderCount, decimal TotalSpent);
+    string? StatusChangedBy, int OrderCount, decimal TotalSpent, string Segment);
 public record AdminUserDetailDto(Guid Id, string Phone, string? Email, string? FullName, string? Gender,
     bool PhoneVerified, bool EmailVerified, DateTime CreatedAt, string Status, string? StatusReason,
-    DateTime? StatusChangedAt, string? StatusChangedBy, int OrderCount, decimal TotalSpent, string? ReferralCode);
+    DateTime? StatusChangedAt, string? StatusChangedBy, int OrderCount, decimal TotalSpent, string? ReferralCode,
+    string Segment);
 public record SetUserStatusRequest(string Status, string? Reason); // Status: ACTIVE|DEACTIVATED|BLACKLISTED
+
+/// <summary>One row per segment, for the summary strip above the admin Users list/filter.</summary>
+public record CustomerSegmentCountDto(string Segment, int Count);
 
 // ---------- Admin: top-bar notification icons ----------
 public record AdminNotificationSummaryDto(int NewErrorCount, int LowStockCount, int PendingReturnsCount,
@@ -51,15 +60,19 @@ public record AdminNotificationSummaryDto(int NewErrorCount, int LowStockCount, 
 /// image, same row - see ProductsController's matched OrderBy/FirstOrDefault pair), so the
 /// product detail page can be told to open on that same color instead of defaulting to
 /// whichever color happens to be first among the product's variants.
+/// TotalStockQty is the sum of StockQty across every active variant - used only to drive the
+/// "Only N left" urgency badge on the card (frontend applies its own low-stock threshold), not
+/// shown as a precise number anywhere a shopper could mistake it for a single variant's stock.
 public record ProductListItemDto(Guid Id, string Name, string Slug, string? PrimaryImageUrl,
     int? PrimaryColorLookupId, decimal Price, decimal? DiscountPrice, string? BrandName,
-    bool InStock, bool IsUnisex, double? AverageRating, int ReviewCount, bool IsBestseller);
+    bool InStock, bool IsUnisex, double? AverageRating, int ReviewCount, bool IsBestseller,
+    int TotalStockQty);
 
 /// <summary>A single gallery photo with its three purpose-cropped variants, optionally tagged to one color.</summary>
 public record ProductImageDto(string DetailUrl, string CardUrl, string ThumbUrl, int? ColorLookupId);
 
 public record ProductVariantDto(Guid Id, string? Size, int? ColorLookupId, string? Color, string? ColorHex,
-    decimal Price, int StockQty, bool IsActive);
+    decimal Price, int StockQty, bool IsActive, bool AllowPreorder, string? PreorderEta);
 
 public record ProductDetailDto(Guid Id, string Sku, string Name, string Slug, string? Description,
     string? BrandName, List<string> CategoryNames, bool IsUnisex, decimal BasePrice, decimal? DiscountPrice,
@@ -74,7 +87,8 @@ public record UpsertProductRequest(
 public record UpsertImageRequest(string DetailUrl, string CardUrl, string ThumbUrl, int? ColorLookupId);
 
 public record UpsertVariantRequest(Guid? Id, int? SizeLookupId, int? ColorLookupId,
-    string VariantSku, decimal? PriceOverride, int StockQty, int ReorderLevel);
+    string VariantSku, decimal? PriceOverride, int StockQty, int ReorderLevel,
+    bool AllowPreorder = false, string? PreorderEta = null);
 
 // ---------- Inventory ----------
 public record InventoryAdjustmentRequest(Guid VariantId, int ChangeQty, string Reason, string? ReferenceId);
@@ -101,7 +115,8 @@ public record AddressRequest(string? Label, string Line1, string? Line2, string?
 public record UserAddressDto(Guid Id, string? Label, string Line1, string? Line2, string? Landmark, string City, string State,
     string Pincode, string Country, bool IsDefault);
 
-public record CheckoutRequest(Guid AddressId, string? CouponCode, string PaymentMethod, string? ReferralCode = null); // PaymentMethod: UPI|CARD|NETBANKING|WALLET
+public record CheckoutRequest(Guid AddressId, string? CouponCode, string PaymentMethod, string? ReferralCode = null,
+    int PointsToRedeem = 0, string? GiftCardCode = null); // PaymentMethod: UPI|CARD|NETBANKING|WALLET
 
 public record CreateOrderResponse(Guid OrderId, string OrderNumber, decimal TotalAmount,
     string RazorpayOrderId, string RazorpayKeyId);
@@ -117,7 +132,7 @@ public record OrderSummaryDto(Guid Id, string OrderNumber, decimal TotalAmount, 
 public record PagedResultDto<T>(List<T> Items, int TotalCount, int Page, int PageSize);
 
 public record OrderItemDto(string Name, string? Size, string? Color, decimal UnitPrice, int Quantity,
-    decimal LineTotal, string? Slug, string? ImageUrl);
+    decimal LineTotal, string? Slug, string? ImageUrl, bool IsPreorder);
 public record OrderAddressDto(string Line1, string? Line2, string? Landmark, string City, string State, string Pincode);
 public record OrderHistoryDto(string Status, string? Note, DateTime CreatedAt);
 public record OrderDetailDto(Guid Id, string OrderNumber, string Status, string PaymentStatus, DateTime PlacedAt,
@@ -152,14 +167,20 @@ public record AdminReviewDto(Guid Id, string ProductName, string ProductSlug, st
 public record LookupValueDto(int Id, string Code, string Label, int SortOrder, bool IsActive, string? SwatchHex);
 public record UpsertLookupValueRequest(string TypeCode, string Code, string Label, int SortOrder, string? SwatchHex);
 
+/// <summary>One brand actually represented among the products in the current category/search
+/// context - see ProductFilterOptionsDto.Brands below.</summary>
+public record BrandOptionDto(int Id, string Name);
+
 /// <summary>
-/// For the shop page's price slider + color/size checkboxes. MinPrice/MaxPrice are the effective
-/// (post-discount) price bounds, and Colors/Sizes each list only the values actually worn by an
-/// active variant of a product in this category/search context - never the full lookup table,
-/// so a shopper never sees a checkbox for a color/size nothing in view actually comes in. Sizes
-/// are ordered by the admin-configured SortOrder (XS/S/M/L/... rather than alphabetical).
+/// For the shop page's price slider + color/size/brand checkboxes. MinPrice/MaxPrice are the
+/// effective (post-discount) price bounds, and Colors/Sizes/Brands each list only the values
+/// actually worn by an active variant (or, for Brands, an active product) in this category/
+/// search context - never the full lookup table, so a shopper never sees a checkbox for a
+/// color/size/brand nothing in view actually comes in. Sizes are ordered by the admin-configured
+/// SortOrder (XS/S/M/L/... rather than alphabetical); Brands are ordered by name.
 /// </summary>
-public record ProductFilterOptionsDto(decimal MinPrice, decimal MaxPrice, List<LookupValueDto> Colors, List<LookupValueDto> Sizes);
+public record ProductFilterOptionsDto(decimal MinPrice, decimal MaxPrice, List<LookupValueDto> Colors,
+    List<LookupValueDto> Sizes, List<BrandOptionDto> Brands);
 
 /// <summary>
 /// One typeahead row below the search box: a category, brand, or color whose name matches what's
@@ -179,32 +200,45 @@ public record SearchSuggestionsDto(string Query, int TotalCount, List<SearchMatc
 // ---------- Admin: full product detail for the edit form ----------
 public record AdminProductImageDto(int Id, string DetailUrl, string CardUrl, string ThumbUrl, int? ColorLookupId);
 public record AdminProductVariantDto(Guid Id, int? SizeLookupId, int? ColorLookupId, string VariantSku,
-    decimal? PriceOverride, int StockQty, int ReorderLevel);
+    decimal? PriceOverride, int StockQty, int ReorderLevel, bool AllowPreorder, string? PreorderEta);
 public record AdminProductDetailDto(Guid Id, string Sku, string Name, string Slug, string? Description,
     int? BrandId, List<int> CategoryIds, decimal BasePrice, decimal? DiscountPrice, decimal GstPercent,
     List<AdminProductImageDto> Images, List<AdminProductVariantDto> Variants);
 
 // ---------- Returns ----------
-/// <summary>One order line the shopper could file a return against, with whether they already have.</summary>
+/// <summary>One order line the shopper could file a return against, with whether they already have.
+/// ProductId/VariantId let the frontend fetch exchange options (other variants of this product)
+/// without a second round trip to the product-detail page.</summary>
 public record ReturnableOrderItemDto(Guid OrderItemId, Guid OrderId, string OrderNumber, string ProductName,
-    string? Size, string? Color, decimal LineTotal, DateTime PlacedAt, bool AlreadyRequested);
+    string? Size, string? Color, decimal LineTotal, DateTime PlacedAt, bool AlreadyRequested,
+    Guid ProductId, Guid VariantId);
 
-public record CreateReturnRequest(Guid OrderId, Guid OrderItemId, string Reason, string? Description);
+/// <summary>Another active variant of the same product the shopper could exchange into - see
+/// ReturnsController.ExchangeOptions.</summary>
+public record ExchangeVariantOptionDto(Guid VariantId, string? Size, string? Color, int StockQty, bool AllowPreorder);
+
+/// <summary>Type is "RETURN" (default, refund) or "EXCHANGE" (swap for a different size/color -
+/// ExchangeToVariantId is then required and must be another active variant of the same product).</summary>
+public record CreateReturnRequest(Guid OrderId, Guid OrderItemId, string Reason, string? Description,
+    string Type = "RETURN", Guid? ExchangeToVariantId = null);
 
 public record ReturnRequestDto(Guid Id, string OrderNumber, string ProductName, string? Size, string? Color,
     string Reason, string? Description, string Status, DateTime CreatedAt, List<string> PhotoUrls,
-    string PickupStatus, string? PickupAwbCode, string? PickupCourierName, DateTime? PickupScheduledAt);
+    string PickupStatus, string? PickupAwbCode, string? PickupCourierName, DateTime? PickupScheduledAt,
+    string Type, string? ExchangeToSize, string? ExchangeToColor);
 
 /// <summary>Admin view - includes who filed it, since the admin queue isn't scoped to one customer.
 /// ItemAmount is the returned item's own line total (UnitPrice * Quantity), shown as the
 /// suggested/default refund amount - admin can still override it in IssueRefundRequest.
 /// PickupStatus/PickupError mirror the Shiprocket reverse-pickup flow triggered on approval -
-/// see AdminReturnsController.UpdateStatus and SchedulePickup.</summary>
+/// see AdminReturnsController.UpdateStatus and SchedulePickup. Type/ExchangeTo* mirror
+/// ReturnRequestDto - see AdminReturnsController.CompleteExchange for how an EXCHANGE resolves.</summary>
 public record AdminReturnRequestDto(Guid Id, string OrderNumber, string CustomerName, string CustomerPhone,
     string ProductName, string? Size, string? Color, string Reason, string? Description,
     string Status, string? AdminNotes, DateTime CreatedAt, decimal ItemAmount,
     string? RefundId, decimal? RefundedAmount, DateTime? RefundedAt, List<string> PhotoUrls,
-    string PickupStatus, string? PickupAwbCode, string? PickupCourierName, DateTime? PickupScheduledAt, string? PickupError);
+    string PickupStatus, string? PickupAwbCode, string? PickupCourierName, DateTime? PickupScheduledAt, string? PickupError,
+    string Type, string? ExchangeToSize, string? ExchangeToColor, Guid? ExchangeToVariantId);
 
 public record UpdateReturnStatusRequest(string Status, string? AdminNotes);
 
@@ -241,6 +275,22 @@ public record AdminReferralBankDetailDto(string AccountHolderName, string Accoun
 public record WishlistItemDto(Guid ProductId, string Name, string Slug, string? PrimaryImageUrl,
     decimal Price, decimal? DiscountPrice, bool InStock, DateTime CreatedAt);
 public record AddWishlistRequest(Guid ProductId);
+/// <summary>Token is an opaque, encrypted blob (ASP.NET Core Data Protection) that decrypts
+/// back to the owner's user id server-side - nothing meaningful can be read from it, and it
+/// never expires unless the server's data-protection keys are rotated/cleared.</summary>
+public record WishlistShareLinkDto(string Token, string Url);
+
+// ---------- Product Q&A ----------
+public record ProductQuestionDto(Guid Id, string QuestionText, string? AnswerText, string AskedByName,
+    DateTime CreatedAt, DateTime? AnsweredAt);
+public record AskQuestionRequest(string QuestionText);
+public record AnswerQuestionRequest(string AnswerText);
+public record AdminProductQuestionDto(Guid Id, string ProductName, string ProductSlug, string AskedByName,
+    string Phone, string QuestionText, string? AnswerText, bool IsVisible, DateTime CreatedAt, DateTime? AnsweredAt);
+
+// ---------- Quantity discount tiers ("buy more, save more") ----------
+public record QuantityDiscountTierDto(int Id, int MinQty, decimal DiscountPercent, bool IsActive);
+public record UpsertQuantityDiscountTierRequest(int MinQty, decimal DiscountPercent, bool IsActive);
 
 // ---------- Back-in-stock alerts ----------
 public record SubscribeStockAlertRequest(Guid VariantId);
@@ -250,8 +300,15 @@ public record SubscribeVariantAvailabilityRequest(Guid ProductId, string Size, i
 public record DailySalesPointDto(DateTime Date, decimal Revenue, int Orders);
 public record TopProductDto(string ProductName, int UnitsSold, decimal Revenue);
 public record OrderStatusCountDto(string Status, int Count);
+/// <summary>"Guest" here means an order that's the buyer's first-ever order and whose account
+/// never went on to set a password - see AdminDashboardController.BuildSummary for the exact
+/// rule (there's no literal anonymous checkout in this app, every order needs an OTP-verified
+/// account).</summary>
+public record GuestVsSignedInDto(int GuestOrders, decimal GuestRevenue, decimal GuestAvgOrderValue,
+    int SignedInOrders, decimal SignedInRevenue, decimal SignedInAvgOrderValue);
 public record DashboardSummaryDto(int Days, decimal TotalRevenue, int OrderCount, decimal AvgOrderValue,
-    List<DailySalesPointDto> Daily, List<TopProductDto> TopProducts, List<OrderStatusCountDto> StatusBreakdown);
+    List<DailySalesPointDto> Daily, List<TopProductDto> TopProducts, List<OrderStatusCountDto> StatusBreakdown,
+    GuestVsSignedInDto CheckoutMix);
 
 // ---------- Storefront AI chat widget ----------
 /// <summary>Role is "user" or "assistant" - anything else is coerced to "user" by ChatController.</summary>
@@ -263,3 +320,52 @@ public record ChatResponseDto(string Reply);
 /// <summary>Website is a honeypot field - left blank and visually hidden on the real form, so a
 /// filled value means a bot filled every input blindly. See ContactController.Submit.</summary>
 public record ContactRequestDto(string Name, string Email, string? Phone, string? Subject, string Message, string? Website = null);
+
+// ---------- Loyalty points ----------
+/// <summary>PointValue is what one point is worth as a checkout discount (Rupees); MinRedeem is
+/// the smallest redemption OrdersController.ComputePricing will accept (a smaller request is
+/// silently ignored, not rejected); EarnDivisor is "1 point per Rs. X of subtotal" - see
+/// OrdersController.VerifyPayment for where points are actually awarded.</summary>
+public record LoyaltyBalanceDto(int Balance, decimal PointValue, int MinRedeem, decimal EarnDivisor);
+public record LoyaltyTransactionDto(long Id, string Type, int Points, string? Description, DateTime CreatedAt, string? OrderNumber);
+public record AdminLoyaltyAdjustRequest(int Points, string Reason); // Points: positive to credit, negative to debit
+
+// ---------- Gift cards / store credit ----------
+public record GiftCardPurchaseRequest(decimal Amount, string RecipientEmail, string? RecipientName, string? SenderName, string? Message);
+public record GiftCardPurchaseResponse(Guid GiftCardId, decimal Amount, string RazorpayOrderId, string RazorpayKeyId);
+public record VerifyGiftCardPaymentRequest(Guid GiftCardId, string RazorpayOrderId, string RazorpayPaymentId, string RazorpaySignature);
+/// <summary>Public, code-only lookup - used both on the storefront "check your balance" box
+/// and as the checkout page's live-apply preview, so it deliberately carries nothing about who
+/// purchased or received the card.</summary>
+public record GiftCardBalanceDto(bool Found, string? Code, decimal Balance, string? Status, DateTime? ExpiresAt);
+public record GiftCardTransactionDto(long Id, string Type, decimal Amount, string? Description, DateTime CreatedAt, string? OrderNumber);
+public record AdminGiftCardListItemDto(Guid Id, string Code, decimal InitialValue, decimal Balance, string Status,
+    string? RecipientEmail, string? RecipientName, string? PurchasedByPhone, DateTime? ExpiresAt, DateTime CreatedAt);
+public record AdminIssueGiftCardRequest(decimal Amount, string RecipientEmail, string? RecipientName, string Reason, DateTime? ExpiresAt = null);
+public record AdminGiftCardAdjustRequest(decimal Amount, string Reason); // Amount: positive to credit, negative to debit
+public record AdminSetGiftCardStatusRequest(string Status); // ACTIVE or DISABLED
+
+// ---------- Newsletter / marketing campaigns ----------
+public record NewsletterSubscribeRequest(string Email);
+public record AdminNewsletterSubscriberDto(Guid Id, string Email, string Status, DateTime SubscribedAt, DateTime? UnsubscribedAt);
+public record AdminCampaignListItemDto(Guid Id, string Subject, string Audience, string Status, int RecipientCount, int FailedCount, DateTime CreatedAt, DateTime? SentAt);
+public record AdminCampaignDetailDto(Guid Id, string Subject, string Body, string Audience, string Status, int RecipientCount, int FailedCount, DateTime CreatedAt, DateTime? SentAt);
+public record AdminCreateCampaignRequest(string Subject, string Body, string Audience); // Audience: SUBSCRIBERS | ALL_CUSTOMERS
+
+// ---------- Blog / lookbook CMS ----------
+public record BlogPostListItemDto(Guid Id, string Title, string Slug, string? Excerpt, string? CoverImageUrl, string Category, string? AuthorName, DateTime? PublishedAt);
+public record BlogPostDetailDto(Guid Id, string Title, string Slug, string? Excerpt, string Body, string? CoverImageUrl, string Category, string? AuthorName, string? Tags, DateTime? PublishedAt);
+public record AdminBlogPostListItemDto(Guid Id, string Title, string Slug, string Category, string Status, DateTime CreatedAt, DateTime UpdatedAt, DateTime? PublishedAt);
+public record AdminBlogPostDetailDto(Guid Id, string Title, string Slug, string? Excerpt, string Body, string? CoverImageUrl, string Category, string Status, string? AuthorName, string? Tags, DateTime CreatedAt, DateTime UpdatedAt, DateTime? PublishedAt);
+public record AdminSaveBlogPostRequest(string Title, string? Slug, string? Excerpt, string Body, string? CoverImageUrl, string Category, string? AuthorName, string? Tags);
+
+// ---------- Feature flags / A/B testing ----------
+/// <summary>Result of evaluating a flag for a subject - Variant is always populated (falls back
+/// to the first configured variant when the flag is disabled, i.e. the kill-switch state), so
+/// the frontend never has to special-case "no assignment yet".</summary>
+public record FeatureFlagEvaluationDto(string Key, string Variant, bool Enabled);
+public record FeatureFlagConvertRequest(string Key, string? AnonymousId = null);
+public record AdminFeatureFlagListItemDto(Guid Id, string Key, string? Description, bool Enabled, string Variants, string Weights, DateTime CreatedAt, DateTime UpdatedAt);
+public record AdminSaveFeatureFlagRequest(string Key, string? Description, bool Enabled, string Variants, string Weights);
+public record FeatureFlagVariantStatDto(string Variant, int Assignments, int Exposures, int Conversions, double ConversionRate);
+public record AdminFeatureFlagStatsDto(Guid Id, string Key, List<FeatureFlagVariantStatDto> Variants);

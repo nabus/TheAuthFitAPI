@@ -19,6 +19,14 @@ builder.Services.AddDbContext<ApplicationDbContext>(opt =>
     opt.UseNpgsql(builder.Configuration.GetConnectionString("Default"))
        .UseSnakeCaseNamingConvention());
 
+// Data Protection keys must survive a container restart/redeploy, or every wishlist share
+// link (WishlistController) issued before the restart silently stops decrypting (404s on
+// first use after). DataProtection:KeysPath MUST point at a Docker volume mounted into the
+// api container in docker-compose.yml, not an ephemeral path that resets on redeploy.
+builder.Services.AddDataProtection()
+    .SetApplicationName("TheAuthFit")
+    .PersistKeysToFileSystem(new DirectoryInfo(builder.Configuration["DataProtection:KeysPath"] ?? "/app/keys"));
+
 // ---------- App services ----------
 // In-process cache - used by ProductsController to avoid recomputing the catalogue-wide
 // rating/bestseller aggregates (which scan ProductReviews / OrderItems) on every single
@@ -47,6 +55,10 @@ builder.Services.AddScoped<IClaudeChatService, ClaudeChatService>();
 // needed at this scale); a hosted service survives for the app's lifetime and is started
 // automatically by the host, unlike a scoped/transient service.
 builder.Services.AddHostedService<AbandonedCartReminderService>();
+// Once-daily "these variants need restocking" email to the store's support inbox - see
+// Services/LowStockDigestService.cs. Reuses the same StockQty<=ReorderLevel condition as
+// AdminInventoryController's low-stock widget, so the email always agrees with the dashboard.
+builder.Services.AddHostedService<LowStockDigestService>();
 
 // ---------- Application-wide error logging ----------
 // Needed so DatabaseLoggerProvider can stamp each log entry with the request path/method that

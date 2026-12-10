@@ -69,7 +69,7 @@ public class AdminProductsController : ControllerBase
             p.Images.OrderBy(i => i.SortOrder).Select(i => new AdminProductImageDto(
                 i.Id, i.ImageUrl, i.CardUrl, i.ThumbUrl, i.ColorLookupId)).ToList(),
             p.Variants.Select(v => new AdminProductVariantDto(v.Id, v.SizeLookupId, v.ColorLookupId,
-                v.VariantSku, v.PriceOverride, v.StockQty, v.ReorderLevel)).ToList());
+                v.VariantSku, v.PriceOverride, v.StockQty, v.ReorderLevel, v.AllowPreorder, v.PreorderEta)).ToList());
 
         return Ok(dto);
     }
@@ -96,7 +96,8 @@ public class AdminProductsController : ControllerBase
         {
             SizeLookupId = v.SizeLookupId, ColorLookupId = v.ColorLookupId,
             VariantSku = v.VariantSku, PriceOverride = v.PriceOverride,
-            StockQty = v.StockQty, ReorderLevel = v.ReorderLevel
+            StockQty = v.StockQty, ReorderLevel = v.ReorderLevel,
+            AllowPreorder = v.AllowPreorder, PreorderEta = v.PreorderEta
         }).ToList();
 
         if (req.CategoryIds.Count > 0)
@@ -162,6 +163,7 @@ public class AdminProductsController : ControllerBase
                 existing.SizeLookupId = v.SizeLookupId; existing.ColorLookupId = v.ColorLookupId;
                 existing.VariantSku = v.VariantSku; existing.PriceOverride = v.PriceOverride;
                 existing.StockQty = v.StockQty; existing.ReorderLevel = v.ReorderLevel;
+                existing.AllowPreorder = v.AllowPreorder; existing.PreorderEta = v.PreorderEta;
                 if (wasOutOfStock && v.StockQty > 0) backInStockVariantIds.Add(existing.Id);
             }
             else
@@ -170,7 +172,8 @@ public class AdminProductsController : ControllerBase
                 {
                     ProductId = product.Id, SizeLookupId = v.SizeLookupId, ColorLookupId = v.ColorLookupId,
                     VariantSku = v.VariantSku, PriceOverride = v.PriceOverride,
-                    StockQty = v.StockQty, ReorderLevel = v.ReorderLevel
+                    StockQty = v.StockQty, ReorderLevel = v.ReorderLevel,
+                    AllowPreorder = v.AllowPreorder, PreorderEta = v.PreorderEta
                 });
             }
         }

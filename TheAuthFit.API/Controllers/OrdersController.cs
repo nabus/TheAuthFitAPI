@@ -43,10 +43,48 @@ public class OrdersController : ControllerBase
     // as its own field (always 0) rather than removed so the Order table/frontend/invoice don't
     // need a separate "no shipping" code path.
     private record Pricing(decimal Subtotal, decimal Discount, decimal Shipping, decimal Tax, decimal Total, Coupon? Coupon,
-        bool FirstOrderApplied = false);
+        bool FirstOrderApplied = false, decimal BundleDiscountAmount = 0, decimal? BundleDiscountPercent = null,
+        int PointsRedeemed = 0, decimal PointsDiscountAmount = 0, int LoyaltyBalance = 0,
+        Guid? GiftCardId = null, decimal GiftCardAmountRedeemed = 0, decimal GiftCardBalance = 0);
 
     // First-order offer: the FIRST10 coupon (a row in `coupons`, see 007_first10_coupon.sql) is applied automatically.
     private const string FirstOrderCode = "FIRST10";
+
+    // Loyalty points: see LoyaltyTransaction's own doc comment for the ledger model. A point is
+    // worth Rs. 0.5 as a checkout discount; redeeming fewer than 100 at once is ignored rather
+    // than rejected (keeps a redeem-amount slider smooth); redemption can't cover more than half
+    // of the order's subtotal, so a points-heavy order still pays something; a customer earns one
+    // point per Rs. 100 of subtotal (not the discounted total - same "Subtotal is the basis"
+    // convention CreateReferralCommissionIfApplicable already uses).
+    private const decimal LoyaltyPointValue = 0.5m;
+    private const int LoyaltyMinRedeem = 100;
+    private const decimal LoyaltyMaxRedeemPercentOfSubtotal = 50m;
+    private const decimal LoyaltyEarnDivisor = 100m;
+
+    private async Task<int> GetLoyaltyBalance(Guid userId) =>
+        await _db.LoyaltyTransactions.Where(t => t.UserId == userId).SumAsync(t => (int?)t.Points) ?? 0;
+
+    /// <summary>
+    /// Gift card balance is always the SUM of its ledger rows, never a cached column (same
+    /// pattern as GetLoyaltyBalance/InventoryTransaction). A card must be ACTIVE and not expired
+    /// to redeem - a not-found, disabled, or expired code returns an error message here, same as
+    /// an invalid coupon code does (EvaluateCoupon), rather than silently being ignored the way
+    /// an over-asked loyalty-points redemption is.
+    /// </summary>
+    private async Task<(bool valid, string message, decimal balance, GiftCard? giftCard)> EvaluateGiftCard(string code)
+    {
+        var normalized = code.Trim().ToUpperInvariant();
+        var giftCard = await _db.GiftCards.FirstOrDefaultAsync(g => g.Code == normalized);
+        if (giftCard is null) return (false, "Gift card code not found.", 0, null);
+        if (giftCard.Status != "ACTIVE") return (false, "This gift card is no longer active.", 0, null);
+        if (giftCard.ExpiresAt.HasValue && giftCard.ExpiresAt.Value < DateTime.UtcNow)
+            return (false, "This gift card has expired.", 0, null);
+
+        var balance = await _db.GiftCardTransactions.Where(t => t.GiftCardId == giftCard.Id).SumAsync(t => (decimal?)t.Amount) ?? 0;
+        if (balance <= 0) return (false, "This gift card has no remaining balance.", 0, null);
+
+        return (true, "OK", balance, giftCard);
+    }
 
     /// <summary>A customer is "first time" until one of their orders has been paid.</summary>
     private Task<bool> IsFirstTimeBuyer(Guid userId) =>
@@ -59,7 +97,8 @@ public class OrdersController : ControllerBase
     /// backed out per line item from that product's own GstPercent, purely so the checkout page
     /// and invoice can show "GST (included): Rs. X" as a breakdown. Shipping is always free.
     /// </summary>
-    private async Task<(Pricing? pricing, string? error)> ComputePricing(Cart cart, string? couponCode, Guid userId)
+    private async Task<(Pricing? pricing, string? error)> ComputePricing(Cart cart, string? couponCode, Guid userId,
+        int pointsToRedeem = 0, string? giftCardCode = null)
     {
         var subtotal = cart.Items.Sum(i =>
             (i.Variant!.PriceOverride ?? i.Variant.Product!.DiscountPrice ?? i.Variant.Product.BasePrice) * i.Quantity);
@@ -97,13 +136,79 @@ public class OrdersController : ControllerBase
             }
         }
 
+        // "Buy more, save more": a cart-wide tier (see QuantityDiscountTier) applied on top of
+        // and stacking additively with any coupon/first-order discount above - a promo like this
+        // is meant to reward a bigger basket regardless of what else the shopper already has going.
+        decimal bundleDiscountAmount = 0;
+        decimal? bundleDiscountPercent = null;
+        var totalQty = cart.Items.Sum(i => i.Quantity);
+        var bestTier = await _db.QuantityDiscountTiers
+            .Where(t => t.IsActive && t.MinQty <= totalQty)
+            .OrderByDescending(t => t.MinQty)
+            .FirstOrDefaultAsync();
+        if (bestTier != null)
+        {
+            bundleDiscountAmount = Math.Round(subtotal * bestTier.DiscountPercent / 100, 2);
+            bundleDiscountPercent = bestTier.DiscountPercent;
+            discount += bundleDiscountAmount;
+        }
+
+        // Loyalty points redemption - stacks additively with everything above, same as the
+        // bundle discount. Silently capped (never rejected) so an optimistic slider value from
+        // the frontend, or a stale balance, just redeems less rather than failing checkout.
+        var loyaltyBalance = await GetLoyaltyBalance(userId);
+        var pointsRedeemed = 0;
+        decimal pointsDiscountAmount = 0;
+        if (pointsToRedeem > 0)
+        {
+            var requested = Math.Min(pointsToRedeem, loyaltyBalance);
+            if (requested >= LoyaltyMinRedeem)
+            {
+                var maxValue = Math.Round(subtotal * LoyaltyMaxRedeemPercentOfSubtotal / 100m, 2);
+                var requestedValue = requested * LoyaltyPointValue;
+                if (requestedValue > maxValue)
+                    requested = (int)Math.Floor(maxValue / LoyaltyPointValue);
+
+                pointsRedeemed = requested;
+                pointsDiscountAmount = Math.Round(pointsRedeemed * LoyaltyPointValue, 2);
+                discount += pointsDiscountAmount;
+            }
+        }
+
+        // Gift card / store credit - stacks additively with everything above, same as the
+        // bundle discount and loyalty points. Unlike loyalty points, an explicitly entered
+        // invalid/expired/empty-balance code is reported back as an error (same convention as
+        // an invalid coupon code) rather than silently ignored, since a shopper typing in a
+        // gift card code expects to be told if it didn't work.
+        Guid? giftCardId = null;
+        decimal giftCardAmountRedeemed = 0;
+        decimal giftCardBalance = 0;
+        if (!string.IsNullOrWhiteSpace(giftCardCode))
+        {
+            var (valid, message, balance, giftCard) = await EvaluateGiftCard(giftCardCode);
+            if (!valid) return (null, message);
+            giftCardBalance = balance;
+            giftCardId = giftCard!.Id;
+
+            // Always leave at least Rs. 1 payable through Razorpay rather than letting a gift
+            // card fully zero out the order - the simplest way to avoid having to create a Rs. 0
+            // payment-gateway order. A documented trade-off: a card bigger than one order's cost
+            // just carries its remaining balance over to the shopper's next order.
+            var payableBeforeGiftCard = subtotal - discount;
+            var maxApplicable = Math.Max(0, payableBeforeGiftCard - 1);
+            giftCardAmountRedeemed = Math.Round(Math.Min(giftCardBalance, maxApplicable), 2);
+            discount += giftCardAmountRedeemed;
+        }
+
         // Shipping is always free - no threshold anymore, just a flat 0. GST is NOT added here:
         // it's already inside subtotal (see gstIncluded above), so the total is just subtotal
         // minus discount.
         const decimal shippingFee = 0;
         var total = subtotal - discount + shippingFee;
         return (new Pricing(subtotal, discount, shippingFee, gstIncluded, total, coupon,
-            firstOrderApplied), null);
+            firstOrderApplied, bundleDiscountAmount, bundleDiscountPercent,
+            pointsRedeemed, pointsDiscountAmount, loyaltyBalance,
+            giftCardId, giftCardAmountRedeemed, giftCardBalance), null);
     }
 
     private IQueryable<Cart> CartWithItems() => _db.Carts
@@ -113,18 +218,26 @@ public class OrdersController : ControllerBase
 
     /// <summary>Full price breakdown for the checkout page, so the Pay button shows the real total.</summary>
     [HttpGet("quote/{sessionId}")]
-    public async Task<IActionResult> Quote(string sessionId, [FromQuery] string? coupon)
+    public async Task<IActionResult> Quote(string sessionId, [FromQuery] string? coupon, [FromQuery] int pointsToRedeem = 0,
+        [FromQuery] string? giftCardCode = null)
     {
         var cart = await CartWithItems().FirstOrDefaultAsync(c => c.SessionId == sessionId);
         if (cart is null || cart.Items.Count == 0) return BadRequest("Cart is empty.");
 
-        var (p, error) = await ComputePricing(cart, coupon, CurrentUserId);
+        var (p, error) = await ComputePricing(cart, coupon, CurrentUserId, pointsToRedeem, giftCardCode);
         if (p is null) return BadRequest(error);
         return Ok(new
         {
             subtotal = p.Subtotal, discount = p.Discount, shipping = p.Shipping, tax = p.Tax, total = p.Total,
             firstOrderApplied = p.FirstOrderApplied,
-            firstOrderPercent = p.FirstOrderApplied ? p.Coupon!.DiscountValue : (decimal?)null
+            firstOrderPercent = p.FirstOrderApplied ? p.Coupon!.DiscountValue : (decimal?)null,
+            bundleDiscountAmount = p.BundleDiscountAmount,
+            bundleDiscountPercent = p.BundleDiscountPercent,
+            pointsRedeemed = p.PointsRedeemed,
+            pointsDiscountAmount = p.PointsDiscountAmount,
+            loyaltyBalance = p.LoyaltyBalance,
+            giftCardAmountRedeemed = p.GiftCardAmountRedeemed,
+            giftCardBalance = p.GiftCardBalance
         });
     }
 
@@ -187,10 +300,10 @@ public class OrdersController : ControllerBase
         }
 
         foreach (var item in cart.Items)
-            if (item.Variant!.StockQty < item.Quantity)
+            if (item.Variant!.StockQty < item.Quantity && !item.Variant.AllowPreorder)
                 return BadRequest($"Insufficient stock for {item.Variant.Product!.Name}.");
 
-        var (p, error) = await ComputePricing(cart, req.CouponCode, userId);
+        var (p, error) = await ComputePricing(cart, req.CouponCode, userId, req.PointsToRedeem, req.GiftCardCode);
         if (p is null) return BadRequest(error);
 
         // Reuse an unpaid order for the same cart contents instead of creating a duplicate
@@ -218,7 +331,11 @@ public class OrdersController : ControllerBase
                 ColorSnapshot = i.Variant.ColorLookup?.Label,
                 UnitPrice = i.Variant.PriceOverride ?? i.Variant.Product.DiscountPrice ?? i.Variant.Product.BasePrice,
                 Quantity = i.Quantity,
-                LineTotal = (i.Variant.PriceOverride ?? i.Variant.Product.DiscountPrice ?? i.Variant.Product.BasePrice) * i.Quantity
+                LineTotal = (i.Variant.PriceOverride ?? i.Variant.Product.DiscountPrice ?? i.Variant.Product.BasePrice) * i.Quantity,
+                // Only true when this line actually needed the preorder exception to pass the
+                // stock check above - a variant with AllowPreorder=true but enough real stock
+                // right now is a perfectly ordinary in-stock sale, not a preorder.
+                IsPreorder = i.Variant.AllowPreorder && i.Variant.StockQty < i.Quantity
             }).ToList();
             _db.Orders.Add(order);
             _db.OrderStatusHistories.Add(new OrderStatusHistory { OrderId = order.Id, Status = "PENDING_PAYMENT", Note = "Order placed" });
@@ -236,6 +353,16 @@ public class OrdersController : ControllerBase
         // Refer & Earn: just remembered here: the commission itself is only created once
         // payment actually succeeds, in VerifyPayment below. Already validated above.
         order.ReferralCode = referralCode;
+        // Loyalty: same timing as the referral commission above - the points ledger row (both
+        // the redemption debit and the earn credit) is only written once payment succeeds, in
+        // VerifyPayment. PointsRedeemed here is the amount ComputePricing actually allowed
+        // (already capped), not necessarily what the shopper's slider asked for.
+        order.PointsRedeemed = p.PointsRedeemed;
+        // Gift card: same timing convention as the referral code/loyalty points above - the
+        // ledger debit (and, if the card never gets redeemed because payment fails, nothing at
+        // all) is only written once payment succeeds, in VerifyPayment.
+        order.GiftCardId = p.GiftCardId;
+        order.GiftCardAmountRedeemed = p.GiftCardAmountRedeemed;
         await _db.SaveChangesAsync();
 
         var (rzpOrderId, keyId) = await _payments.CreateOrderAsync(p.Total, order.OrderNumber);
@@ -286,6 +413,41 @@ public class OrdersController : ControllerBase
                 CouponId = order.CouponId.Value,
                 UserId = order.UserId,
                 OrderId = order.Id
+            });
+        }
+
+        // Loyalty points: the redemption debit and the earn credit are both only written here,
+        // once payment is actually confirmed - same timing as the coupon redemption above, so a
+        // failed/abandoned payment never burns or awards points. Earn is based on Subtotal (the
+        // pre-discount basket value), same convention as CreateReferralCommissionIfApplicable.
+        if (order.PointsRedeemed > 0)
+        {
+            _db.LoyaltyTransactions.Add(new LoyaltyTransaction
+            {
+                UserId = order.UserId, OrderId = order.Id, Type = "REDEEMED", Points = -order.PointsRedeemed,
+                Description = $"Redeemed at checkout - order {order.OrderNumber}"
+            });
+        }
+        var earnedPoints = (int)Math.Floor(order.Subtotal / LoyaltyEarnDivisor);
+        if (earnedPoints > 0)
+        {
+            _db.LoyaltyTransactions.Add(new LoyaltyTransaction
+            {
+                UserId = order.UserId, OrderId = order.Id, Type = "EARNED", Points = earnedPoints,
+                Description = $"Earned on order {order.OrderNumber}"
+            });
+        }
+
+        // Gift card: the redemption debit is only written here, once payment is actually
+        // confirmed - same timing as the coupon redemption and loyalty points above, so a
+        // failed/abandoned payment never burns gift card balance.
+        if (order.GiftCardId.HasValue && order.GiftCardAmountRedeemed > 0)
+        {
+            _db.GiftCardTransactions.Add(new GiftCardTransaction
+            {
+                GiftCardId = order.GiftCardId.Value, OrderId = order.Id, Type = "REDEEMED",
+                Amount = -order.GiftCardAmountRedeemed,
+                Description = $"Redeemed at checkout - order {order.OrderNumber}"
             });
         }
 
@@ -397,7 +559,7 @@ public class OrdersController : ControllerBase
         {
             productInfo.TryGetValue(i.VariantId, out var info);
             return new OrderItemDto(i.ProductNameSnapshot, i.SizeSnapshot, i.ColorSnapshot, i.UnitPrice,
-                i.Quantity, i.LineTotal, info?.Slug, info?.Img);
+                i.Quantity, i.LineTotal, info?.Slug, info?.Img, i.IsPreorder);
         }).ToList();
 
         var dto = new OrderDetailDto(order.Id, order.OrderNumber, order.Status, order.PaymentStatus, order.PlacedAt,
@@ -517,7 +679,7 @@ public class OrdersController : ControllerBase
         foreach (var item in order.Items)
         {
             var variant = await _db.ProductVariants.FindAsync(item.VariantId);
-            if (variant is null || variant.StockQty < item.Quantity)
+            if (variant is null || (variant.StockQty < item.Quantity && !variant.AllowPreorder))
                 return BadRequest($"{item.ProductNameSnapshot} is no longer available in the requested quantity.");
         }
 

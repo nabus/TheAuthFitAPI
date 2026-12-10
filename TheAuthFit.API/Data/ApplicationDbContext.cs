@@ -38,6 +38,17 @@ public class ApplicationDbContext : DbContext
     public DbSet<VariantAvailabilityAlert> VariantAvailabilityAlerts => Set<VariantAvailabilityAlert>();
     public DbSet<ReturnRequestPhoto> ReturnRequestPhotos => Set<ReturnRequestPhoto>();
     public DbSet<AppErrorLog> AppErrorLogs => Set<AppErrorLog>();
+    public DbSet<ProductQuestion> ProductQuestions => Set<ProductQuestion>();
+    public DbSet<QuantityDiscountTier> QuantityDiscountTiers => Set<QuantityDiscountTier>();
+    public DbSet<LoyaltyTransaction> LoyaltyTransactions => Set<LoyaltyTransaction>();
+    public DbSet<GiftCard> GiftCards => Set<GiftCard>();
+    public DbSet<GiftCardTransaction> GiftCardTransactions => Set<GiftCardTransaction>();
+    public DbSet<NewsletterSubscriber> NewsletterSubscribers => Set<NewsletterSubscriber>();
+    public DbSet<MarketingCampaign> MarketingCampaigns => Set<MarketingCampaign>();
+    public DbSet<BlogPost> BlogPosts => Set<BlogPost>();
+    public DbSet<FeatureFlag> FeatureFlags => Set<FeatureFlag>();
+    public DbSet<FeatureFlagAssignment> FeatureFlagAssignments => Set<FeatureFlagAssignment>();
+    public DbSet<FeatureFlagEvent> FeatureFlagEvents => Set<FeatureFlagEvent>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -98,6 +109,18 @@ public class ApplicationDbContext : DbContext
         b.Entity<ProductReview>().HasIndex(r => new { r.ProductId, r.UserId }).IsUnique();
         b.Entity<ReviewImage>().ToTable("review_images");
         b.Entity<ProductReview>().HasMany(r => r.Images).WithOne().HasForeignKey(i => i.ReviewId);
+        b.Entity<ProductQuestion>().ToTable("product_questions");
+        b.Entity<QuantityDiscountTier>().ToTable("quantity_discount_tiers");
+        b.Entity<LoyaltyTransaction>().ToTable("loyalty_transactions");
+        b.Entity<GiftCard>().ToTable("gift_cards")
+            .HasIndex(g => g.Code).IsUnique();
+        b.Entity<GiftCardTransaction>().ToTable("gift_card_transactions");
+        b.Entity<NewsletterSubscriber>().ToTable("newsletter_subscribers")
+            .HasIndex(s => s.Email).IsUnique();
+        b.Entity<NewsletterSubscriber>().HasIndex(s => s.UnsubscribeToken).IsUnique();
+        b.Entity<MarketingCampaign>().ToTable("marketing_campaigns");
+        b.Entity<BlogPost>().ToTable("blog_posts")
+            .HasIndex(p => p.Slug).IsUnique();
         b.Entity<Cart>().HasMany(c => c.Items).WithOne().HasForeignKey(i => i.CartId);
         b.Entity<Order>().HasMany(o => o.Items).WithOne(i => i.Order).HasForeignKey(i => i.OrderId);
         b.Entity<Order>().HasMany(o => o.History).WithOne().HasForeignKey(h => h.OrderId);
@@ -118,5 +141,11 @@ public class ApplicationDbContext : DbContext
 
         b.Entity<AppErrorLog>().ToTable("app_error_logs")
             .HasIndex(l => l.OccurredAt).IsDescending();
+
+        b.Entity<FeatureFlag>().ToTable("feature_flags")
+            .HasIndex(f => f.Key).IsUnique();
+        b.Entity<FeatureFlagAssignment>().ToTable("feature_flag_assignments")
+            .HasIndex(a => new { a.FlagId, a.SubjectKey }).IsUnique();
+        b.Entity<FeatureFlagEvent>().ToTable("feature_flag_events");
     }
 }

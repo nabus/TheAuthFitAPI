@@ -100,6 +100,14 @@ public class ProductVariant
     public int StockQty { get; set; }
     public int ReorderLevel { get; set; } = 5;
     public bool IsActive { get; set; } = true;
+    /// <summary>When true, a shopper can still add this variant to cart/checkout even at
+    /// StockQty &lt;= 0 - see CartController.AddItem and OrdersController's stock gates. Stock
+    /// is allowed to go negative for a preorder sale (see OrdersController's decrement loop),
+    /// which self-corrects the moment the admin logs the next restock.</summary>
+    public bool AllowPreorder { get; set; } = false;
+    /// <summary>Shopper-facing estimate shown next to the "Pre-order" button, e.g. "Ships in
+    /// 2-3 weeks" - free text, not a date, since admins rarely know the exact restock day.</summary>
+    public string? PreorderEta { get; set; }
 }
 
 public class InventoryTransaction
@@ -282,8 +290,198 @@ public class Order
     public string? RefundId { get; set; }
     public decimal? RefundedAmount { get; set; }
     public DateTime? RefundedAt { get; set; }
+    /// <summary>Loyalty points this order redeemed at checkout, already folded into
+    /// DiscountAmount above - kept separately so VerifyPayment can record the matching
+    /// LoyaltyTransaction (REDEEMED) once payment actually succeeds, same timing as
+    /// CouponId/CouponRedemption. 0 for an order that redeemed no points.</summary>
+    public int PointsRedeemed { get; set; }
+    /// <summary>Gift card/store credit applied as a checkout discount, already folded into
+    /// DiscountAmount above - kept separately so VerifyPayment can record the matching
+    /// GiftCardTransaction (REDEEMED) once payment actually succeeds, same timing as
+    /// CouponId/PointsRedeemed. Null/0 for an order that redeemed no gift card.</summary>
+    public Guid? GiftCardId { get; set; }
+    public decimal GiftCardAmountRedeemed { get; set; }
     public List<OrderItem> Items { get; set; } = new();
     public List<OrderStatusHistory> History { get; set; } = new();
+}
+
+/// <summary>
+/// A gift card / store credit code. Created either by a customer purchasing one on the
+/// storefront (Status starts PENDING_PAYMENT, flips to ACTIVE once Razorpay confirms payment -
+/// see GiftCardsController) or by an admin issuing store credit directly (Status is ACTIVE
+/// immediately, SourceOrderId/PurchasedByUserId are null). Balance is always the SUM of this
+/// card's GiftCardTransaction rows, never a cached column (same append-only-ledger pattern as
+/// InventoryTransaction/LoyaltyTransaction) - InitialValue is kept only as a display label for
+/// "originally worth Rs. X", never read for balance math.
+/// </summary>
+public class GiftCard
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Code { get; set; } = default!;
+    public decimal InitialValue { get; set; }
+    public string Status { get; set; } = "PENDING_PAYMENT"; // PENDING_PAYMENT, ACTIVE, DISABLED
+    public Guid? PurchasedByUserId { get; set; }
+    public string? RecipientEmail { get; set; }
+    public string? RecipientName { get; set; }
+    public string? SenderName { get; set; }
+    public string? Message { get; set; }
+    public DateTime? ExpiresAt { get; set; }
+    public string? PaymentRefId { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>
+/// Gift card ledger - one row per issue/redeem/refund/manual adjustment. Type is ISSUED
+/// (positive, written once payment succeeds - or immediately for an admin-issued card),
+/// REDEEMED (negative, applied as a checkout discount - see OrdersController.VerifyPayment),
+/// REFUNDED (positive, e.g. an order that used gift card balance was later cancelled and the
+/// amount is credited back), or ADJUSTED (either sign, manual admin correction).
+/// </summary>
+public class GiftCardTransaction
+{
+    public long Id { get; set; }
+    public Guid GiftCardId { get; set; }
+    public Guid? OrderId { get; set; }
+    public string Type { get; set; } = default!;
+    public decimal Amount { get; set; }
+    public string? Description { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>
+/// Newsletter opt-in list - deliberately separate from AppUser (a subscriber doesn't need an
+/// account, and a customer account doesn't imply a newsletter opt-in either). UnsubscribeToken
+/// is an opaque value placed in every marketing email's unsubscribe link so a recipient can opt
+/// out with one click, with no login and no guessable id.
+/// </summary>
+public class NewsletterSubscriber
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Email { get; set; } = default!;
+    public string Status { get; set; } = "SUBSCRIBED"; // SUBSCRIBED, UNSUBSCRIBED
+    public string UnsubscribeToken { get; set; } = Guid.NewGuid().ToString("N");
+    public DateTime SubscribedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? UnsubscribedAt { get; set; }
+}
+
+/// <summary>
+/// An admin-composed marketing email - created as DRAFT, then sent once to either every
+/// SUBSCRIBERS row (Status=SUBSCRIBED) or every ALL_CUSTOMERS account with a known email (see
+/// AdminCampaignsController.Send). RecipientCount/FailedCount are only meaningful once Status is
+/// SENT - a failure sending to one recipient doesn't stop the rest (same "one bad row shouldn't
+/// block everything else" philosophy as the low-stock admin digest).
+/// </summary>
+public class MarketingCampaign
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Subject { get; set; } = default!;
+    public string Body { get; set; } = default!; // HTML
+    public string Audience { get; set; } = "SUBSCRIBERS"; // SUBSCRIBERS, ALL_CUSTOMERS
+    public string Status { get; set; } = "DRAFT"; // DRAFT, SENDING, SENT
+    public int RecipientCount { get; set; }
+    public int FailedCount { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? SentAt { get; set; }
+}
+
+/// <summary>
+/// A blog article or lookbook feature (Category distinguishes the two - they share the exact
+/// same editorial model, just displayed slightly differently on the storefront). Created as
+/// DRAFT and only visible on the public site once Status flips to PUBLISHED (see
+/// AdminBlogController.Publish) - PublishedAt is set then, not at CreatedAt, so the public list's
+/// "newest first" ordering reflects when a post actually went live, not when it was drafted.
+/// </summary>
+public class BlogPost
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Title { get; set; } = default!;
+    public string Slug { get; set; } = default!;
+    public string? Excerpt { get; set; }
+    public string Body { get; set; } = default!; // HTML
+    public string? CoverImageUrl { get; set; }
+    public string Category { get; set; } = "BLOG"; // BLOG, LOOKBOOK
+    public string Status { get; set; } = "DRAFT"; // DRAFT, PUBLISHED
+    public string? AuthorName { get; set; }
+    public string? Tags { get; set; } // comma-separated, simple free text
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? PublishedAt { get; set; }
+}
+
+/// <summary>
+/// A feature flag / A/B experiment definition. Variants and Weights are parallel comma-
+/// separated lists (e.g. "control,variant-a" / "50,50") rather than a child table or JSON column
+/// - simplest thing that works for a handful of variants per flag, parsed by
+/// FeatureFlagsController.ParseVariants. A plain on/off flag is just a 1-variant flag
+/// ("control"/"100") whose Enabled bool is the only thing that matters; a true A/B test has 2+
+/// variants and Enabled is always true (Enabled=false always short-circuits to the first variant
+/// regardless of assignment, i.e. a kill switch). Once a subject is bucketed into a variant (see
+/// FeatureFlagAssignment), that assignment is sticky even if Variants/Weights are edited
+/// afterward - editing an in-flight experiment's weights only affects new subjects.
+/// </summary>
+public class FeatureFlag
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Key { get; set; } = default!;
+    public string? Description { get; set; }
+    public bool Enabled { get; set; } = true;
+    public string Variants { get; set; } = "control"; // comma-separated, e.g. "control,variant-a"
+    public string Weights { get; set; } = "100"; // comma-separated ints, same length as Variants
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>
+/// Sticky variant assignment - SubjectKey is the logged-in user's id, or a client-generated
+/// anonymous id for a guest (same "client-generated id, server never invents one" pattern as
+/// Cart.SessionId). Created once, on a subject's first evaluation of a flag, and never changed
+/// after - see FeatureFlagsController.Evaluate.
+/// </summary>
+public class FeatureFlagAssignment
+{
+    public long Id { get; set; }
+    public Guid FlagId { get; set; }
+    public string SubjectKey { get; set; } = default!;
+    public string Variant { get; set; } = default!;
+    public DateTime AssignedAt { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>
+/// Exposure/conversion event log for basic experiment analytics (AdminFeatureFlagsController's
+/// per-variant stats are just COUNT()s over this table, grouped by Variant and EventType).
+/// EXPOSURE is recorded every time Evaluate resolves a variant for a subject; CONVERSION is
+/// recorded explicitly by the frontend when the subject completes whatever the experiment is
+/// measuring (e.g. placed an order) - see FeatureFlagsController.Convert.
+/// </summary>
+public class FeatureFlagEvent
+{
+    public long Id { get; set; }
+    public Guid FlagId { get; set; }
+    public string SubjectKey { get; set; } = default!;
+    public string Variant { get; set; } = default!;
+    public string EventType { get; set; } = default!; // EXPOSURE, CONVERSION
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>
+/// Loyalty points ledger - one row per earn/redeem/adjustment, balance is always the SUM of a
+/// user's rows rather than a cached column (same append-only-ledger pattern as
+/// InventoryTransaction for stock). Type is EARNED (awarded when an order is paid - see
+/// OrdersController.VerifyPayment), REDEEMED (applied as a checkout discount - Points is
+/// negative), or ADJUSTED (a manual admin credit/debit from the Users page - Points can be
+/// either sign). Points earned/redeemed are NOT reversed if the order is later cancelled or
+/// returned - same simplicity trade-off as the rest of this session's work (see Exchange flow's
+/// own doc comment), flagged here for anyone adding that later.
+/// </summary>
+public class LoyaltyTransaction
+{
+    public long Id { get; set; }
+    public Guid UserId { get; set; }
+    public Guid? OrderId { get; set; }
+    public string Type { get; set; } = default!;
+    public int Points { get; set; }
+    public string? Description { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
 
 public class OrderStatusHistory
@@ -307,6 +505,10 @@ public class OrderItem
     public decimal UnitPrice { get; set; }
     public int Quantity { get; set; }
     public decimal LineTotal { get; set; }
+    /// <summary>Snapshotted at order-placement time (see OrdersController) - whether this line
+    /// was only possible because the variant allowed pre-order. Kept even if the admin later
+    /// turns AllowPreorder back off, so the order's own history stays accurate.</summary>
+    public bool IsPreorder { get; set; }
 }
 
 public class Country
@@ -337,6 +539,20 @@ public class ReturnRequest
     public string? AdminNotes { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? ResolvedAt { get; set; }
+
+    /// <summary>RETURN (refund, the original flow) or EXCHANGE (swap for a different size/color
+    /// of the same product, no money changes hands). Approval and reverse-pickup scheduling
+    /// are identical for both - only the final resolution step differs: IssueRefund for RETURN,
+    /// AdminReturnsController.CompleteExchange for EXCHANGE.</summary>
+    public string Type { get; set; } = "RETURN";
+    /// <summary>The variant the shopper wants instead, chosen at request time from the same
+    /// product's other active variants - see ReturnsController.ExchangeOptions. Null for RETURN.</summary>
+    public Guid? ExchangeToVariantId { get; set; }
+    /// <summary>Size/color labels snapshotted when the exchange was requested, purely for
+    /// display before an admin resolves it (the live variant's stock can change in the
+    /// meantime) - CompleteExchange re-reads the live variant rather than trusting these.</summary>
+    public string? ExchangeToSizeSnapshot { get; set; }
+    public string? ExchangeToColorSnapshot { get; set; }
 
     // Set only once AdminReturnsController.IssueRefund actually gets a successful response
     // back from Razorpay's Refund API - RefundId being non-null is what prevents a second
@@ -404,6 +620,41 @@ public class ReviewImage
     public string ImageUrl { get; set; } = default!;
     public string ThumbUrl { get; set; } = default!;
     public int SortOrder { get; set; }
+}
+
+/// <summary>
+/// A pre-purchase "does this run small?" style question, asked by any logged-in shopper (no
+/// purchase required, unlike ProductReview - Q&A exists precisely for people still deciding
+/// whether to buy). AnswerText/AnsweredAt/AnsweredByUserId are all null until an admin answers;
+/// IsVisible lets a moderator hide a question (spam, off-topic) without deleting it outright.
+/// </summary>
+/// <summary>
+/// A store-wide "buy more, save more" tier - e.g. MinQty=3/DiscountPercent=5 means "3+ items
+/// in the cart gets 5% off the whole subtotal". Cart-wide (summed across every item,
+/// regardless of product) rather than per-product, so it reads simply as one promotional
+/// banner ("Buy 3+, save 5%!") instead of a different deal per product. OrdersController's
+/// ComputePricing picks the single highest-MinQty tier the cart's total quantity qualifies
+/// for and stacks its discount additively with any coupon/first-order discount.
+/// </summary>
+public class QuantityDiscountTier
+{
+    public int Id { get; set; }
+    public int MinQty { get; set; }
+    public decimal DiscountPercent { get; set; }
+    public bool IsActive { get; set; } = true;
+}
+
+public class ProductQuestion
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid ProductId { get; set; }
+    public Guid UserId { get; set; }
+    public string QuestionText { get; set; } = default!;
+    public string? AnswerText { get; set; }
+    public Guid? AnsweredByUserId { get; set; }
+    public DateTime? AnsweredAt { get; set; }
+    public bool IsVisible { get; set; } = true;
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }
 
 public class ReferralBankDetail

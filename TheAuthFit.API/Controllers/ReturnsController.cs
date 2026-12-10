@@ -54,14 +54,41 @@ public class ReturnsController : ControllerBase
             {
                 oi.Id, oi.OrderId, OrderNumber = oi.Order!.OrderNumber, ProductName = oi.ProductNameSnapshot,
                 Size = oi.SizeSnapshot, Color = oi.ColorSnapshot, oi.LineTotal, PlacedAt = oi.Order.PlacedAt,
-                AlreadyRequested = _db.ReturnRequests.Any(r => r.OrderItemId == oi.Id)
+                AlreadyRequested = _db.ReturnRequests.Any(r => r.OrderItemId == oi.Id),
+                ProductId = _db.ProductVariants.Where(v => v.Id == oi.VariantId).Select(v => v.ProductId).FirstOrDefault(),
+                VariantId = oi.VariantId
             })
             .ToListAsync();
 
         var dtos = items.Select(i => new ReturnableOrderItemDto(
-            i.Id, i.OrderId, i.OrderNumber, i.ProductName, i.Size, i.Color, i.LineTotal, i.PlacedAt, i.AlreadyRequested));
+            i.Id, i.OrderId, i.OrderNumber, i.ProductName, i.Size, i.Color, i.LineTotal, i.PlacedAt, i.AlreadyRequested,
+            i.ProductId, i.VariantId));
 
         return Ok(dtos);
+    }
+
+    /// <summary>Other active variants of the same product as orderItemId's own variant, for the
+    /// shopper to pick an exchange target from. Scoped to the signed-in shopper's own order item,
+    /// same ownership check as everywhere else in this controller.</summary>
+    [HttpGet("exchange-options/{orderItemId:guid}")]
+    public async Task<IActionResult> ExchangeOptions(Guid orderItemId)
+    {
+        var orderItem = await _db.OrderItems.Include(oi => oi.Order)
+            .FirstOrDefaultAsync(oi => oi.Id == orderItemId);
+        if (orderItem is null || orderItem.Order!.UserId != CurrentUserId)
+            return BadRequest(new { message = "Order item not found for this account." });
+
+        var currentVariant = await _db.ProductVariants.FindAsync(orderItem.VariantId);
+        if (currentVariant is null) return BadRequest(new { message = "Original variant no longer exists." });
+
+        var options = await _db.ProductVariants
+            .Include(v => v.SizeLookup).Include(v => v.ColorLookup)
+            .Where(v => v.ProductId == currentVariant.ProductId && v.IsActive && v.Id != currentVariant.Id)
+            .OrderBy(v => v.SizeLookup!.SortOrder).ThenBy(v => v.ColorLookup!.SortOrder)
+            .Select(v => new ExchangeVariantOptionDto(v.Id, v.SizeLookup!.Label, v.ColorLookup!.Label, v.StockQty, v.AllowPreorder))
+            .ToListAsync();
+
+        return Ok(options);
     }
 
     [HttpPost]
@@ -86,19 +113,43 @@ public class ReturnsController : ControllerBase
         if (!validReasons.Contains(req.Reason))
             return BadRequest(new { message = "Invalid reason." });
 
+        var type = req.Type == "EXCHANGE" ? "EXCHANGE" : "RETURN";
+
+        string? exchangeSize = null, exchangeColor = null;
+        if (type == "EXCHANGE")
+        {
+            if (req.ExchangeToVariantId is null)
+                return BadRequest(new { message = "Choose a size/color to exchange into." });
+
+            var currentVariant = await _db.ProductVariants.FindAsync(orderItem.VariantId);
+            var targetVariant = await _db.ProductVariants
+                .Include(v => v.SizeLookup).Include(v => v.ColorLookup)
+                .FirstOrDefaultAsync(v => v.Id == req.ExchangeToVariantId);
+
+            if (currentVariant is null || targetVariant is null || targetVariant.ProductId != currentVariant.ProductId || !targetVariant.IsActive)
+                return BadRequest(new { message = "That exchange option isn't available for this item." });
+
+            exchangeSize = targetVariant.SizeLookup?.Label;
+            exchangeColor = targetVariant.ColorLookup?.Label;
+        }
+
         var returnRequest = new ReturnRequest
         {
             OrderId = req.OrderId,
             OrderItemId = req.OrderItemId,
             UserId = userId,
             Reason = req.Reason,
-            Description = req.Description
+            Description = req.Description,
+            Type = type,
+            ExchangeToVariantId = type == "EXCHANGE" ? req.ExchangeToVariantId : null,
+            ExchangeToSizeSnapshot = exchangeSize,
+            ExchangeToColorSnapshot = exchangeColor
         };
 
         _db.ReturnRequests.Add(returnRequest);
         await _db.SaveChangesAsync();
 
-        return Ok(new { returnRequest.Id, message = "Your return request has been submitted." });
+        return Ok(new { returnRequest.Id, message = type == "EXCHANGE" ? "Your exchange request has been submitted." : "Your return request has been submitted." });
     }
 
     /// <summary>
@@ -193,7 +244,8 @@ public class ReturnsController : ControllerBase
                 r.OrderItem.SizeSnapshot, r.OrderItem.ColorSnapshot,
                 r.Reason, r.Description, r.Status, r.CreatedAt,
                 r.Photos.OrderBy(p => p.SortOrder).Select(p => p.Url).ToList(),
-                r.PickupStatus, r.PickupAwbCode, r.PickupCourierName, r.PickupScheduledAt))
+                r.PickupStatus, r.PickupAwbCode, r.PickupCourierName, r.PickupScheduledAt,
+                r.Type, r.ExchangeToSizeSnapshot, r.ExchangeToColorSnapshot))
             .ToListAsync();
 
         return Ok(requests);

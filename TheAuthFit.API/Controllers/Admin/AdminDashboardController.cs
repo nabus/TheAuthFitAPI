@@ -85,7 +85,7 @@ public class AdminDashboardController : ControllerBase
 
         var paidOrders = await _db.Orders
             .Where(o => o.PaymentStatus == "SUCCESS" && o.PlacedAt >= since && o.PlacedAt < untilExclusive)
-            .Select(o => new { o.PlacedAt, o.TotalAmount })
+            .Select(o => new { o.Id, o.UserId, o.PlacedAt, o.TotalAmount })
             .ToListAsync();
 
         var totalRevenue = paidOrders.Sum(o => o.TotalAmount);
@@ -137,7 +137,37 @@ public class AdminDashboardController : ControllerBase
             .Select(x => new OrderStatusCountDto(x.Status, x.Count))
             .ToList();
 
+        // Guest vs signed-in: there's no literal anonymous checkout here (every order needs an
+        // OTP-verified AppUser - see AuthController.VerifyOtp), so "guest" is approximated as
+        // an order that's (a) that account's very first order ever (any status, not just this
+        // window) and (b) the account never went on to set a password - i.e. someone who
+        // verified by OTP, bought once, and never "signed up" with a password. Anyone on their
+        // second-plus order, or who did set a password, counts as signed-in. Both checks run
+        // across ALL orders/users (not just this window) since a user's first-ever order can
+        // fall outside it.
+        var userIds = paidOrders.Select(o => o.UserId).Distinct().ToList();
+        var firstOrderIds = (await _db.Orders
+                .Where(o => userIds.Contains(o.UserId))
+                .GroupBy(o => o.UserId)
+                .Select(g => g.OrderBy(o => o.PlacedAt).Select(o => o.Id).First())
+                .ToListAsync())
+            .ToHashSet();
+        var passwordlessUserIds = (await _db.Users
+                .Where(u => userIds.Contains(u.Id) && u.PasswordHash == null)
+                .Select(u => u.Id)
+                .ToListAsync())
+            .ToHashSet();
+
+        var guestOrders = paidOrders.Where(o => firstOrderIds.Contains(o.Id) && passwordlessUserIds.Contains(o.UserId)).ToList();
+        var guestCount = guestOrders.Count;
+        var guestRevenue = guestOrders.Sum(o => o.TotalAmount);
+        var signedInCount = orderCount - guestCount;
+        var signedInRevenue = totalRevenue - guestRevenue;
+        var checkoutMix = new GuestVsSignedInDto(
+            guestCount, guestRevenue, guestCount == 0 ? 0 : guestRevenue / guestCount,
+            signedInCount, signedInRevenue, signedInCount == 0 ? 0 : signedInRevenue / signedInCount);
+
         var daysCount = (until - since).Days + 1;
-        return new DashboardSummaryDto(daysCount, totalRevenue, orderCount, avgOrderValue, daily, topProducts, statusBreakdown);
+        return new DashboardSummaryDto(daysCount, totalRevenue, orderCount, avgOrderValue, daily, topProducts, statusBreakdown, checkoutMix);
     }
 }
