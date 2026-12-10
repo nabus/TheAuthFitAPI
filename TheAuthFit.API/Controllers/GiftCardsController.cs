@@ -138,7 +138,10 @@ public class GiftCardsController : ControllerBase
                 amount: giftCard.InitialValue,
                 code: giftCard.Code,
                 message: giftCard.Message,
-                expiresAt: giftCard.ExpiresAt);
+                // ExpiresAt is nullable on the entity (an admin-issued card can go without one),
+                // but Purchase() above always sets it - this fallback only guards the type, it
+                // should never actually be hit on this path.
+                expiresAt: giftCard.ExpiresAt ?? DateTime.UtcNow.AddYears(1));
             await _notifications.SendEmailAsync(giftCard.RecipientEmail!, "You've received a The Auth Fit gift card!", body);
         }
         catch (Exception ex)
@@ -163,7 +166,9 @@ public class GiftCardsController : ControllerBase
     /// </summary>
     private static string BuildGiftCardEmailHtml(string? recipientName, string fromLine, decimal amount, string code, string? message, DateTime expiresAt)
     {
-        var enc = System.Net.WebUtility.HtmlEncode;
+        // HtmlEncode has two overloads (string, and string+TextWriter), so the compiler can't
+        // infer a delegate type from the bare method group - an explicit Func<> is required.
+        Func<string?, string?> enc = System.Net.WebUtility.HtmlEncode;
         var greetingName = enc(string.IsNullOrWhiteSpace(recipientName) ? "there" : recipientName);
         var fromEncoded = enc(fromLine);
         var messageBlock = string.IsNullOrWhiteSpace(message) ? "" : $@"
