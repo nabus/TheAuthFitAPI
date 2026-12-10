@@ -240,7 +240,7 @@ unless explicitly stated.".Trim();
                 input_schema = new
                 {
                     type = "object",
-                    properties = new { order_number = new { type = "string", description = "e.g. TFA-00042" } },
+                    properties = new { order_number = new { type = "string", description = "e.g. TAF-00042" } },
                     required = new[] { "order_number" }
                 }
             });

@@ -318,7 +318,7 @@ public class OrdersController : ControllerBase
         {
             order = new Order
             {
-                OrderNumber = $"TFA{DateTime.UtcNow:yyMMdd}{Random.Shared.Next(1000, 9999)}",
+                OrderNumber = $"TAF{DateTime.UtcNow:yyMMdd}{Random.Shared.Next(1000, 9999)}",
                 UserId = userId,
                 Status = "PENDING_PAYMENT",
                 PaymentGateway = "RAZORPAY"

@@ -97,7 +97,7 @@ public class AdminGiftCardsController : ControllerBase
             if (++attempt > 20) return StatusCode(500, new { message = "Could not generate a unique gift card code. Please try again." });
             var chars = new char[8];
             for (var i = 0; i < chars.Length; i++) chars[i] = alphabet[Random.Shared.Next(alphabet.Length)];
-            code = $"TFA-{new string(chars, 0, 4)}-{new string(chars, 4, 4)}";
+            code = $"TAF-{new string(chars, 0, 4)}-{new string(chars, 4, 4)}";
         } while (await _db.GiftCards.AnyAsync(g => g.Code == code));
 
         var giftCard = new GiftCard

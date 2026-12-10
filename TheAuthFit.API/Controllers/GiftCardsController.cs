@@ -39,7 +39,7 @@ public class GiftCardsController : ControllerBase
     private const decimal MinAmount = 100m;
     private const decimal MaxAmount = 25000m;
 
-    /// <summary>12 chars from an unambiguous alphabet (no 0/O/1/I), grouped TFA-XXXX-XXXX for
+    /// <summary>12 chars from an unambiguous alphabet (no 0/O/1/I), grouped TAF-XXXX-XXXX for
     /// readability - re-rolled on the rare collision rather than rejecting the purchase.</summary>
     private async Task<string> GenerateUniqueCodeAsync()
     {
@@ -48,7 +48,7 @@ public class GiftCardsController : ControllerBase
         {
             var chars = new char[8];
             for (var i = 0; i < chars.Length; i++) chars[i] = alphabet[Random.Shared.Next(alphabet.Length)];
-            var code = $"TFA-{new string(chars, 0, 4)}-{new string(chars, 4, 4)}";
+            var code = $"TAF-{new string(chars, 0, 4)}-{new string(chars, 4, 4)}";
             if (!await _db.GiftCards.AnyAsync(g => g.Code == code)) return code;
         }
         throw new InvalidOperationException("Could not generate a unique gift card code.");

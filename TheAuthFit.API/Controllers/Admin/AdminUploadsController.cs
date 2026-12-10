@@ -212,4 +212,65 @@ public class AdminUploadsController : ControllerBase
             return Ok(new { coverUrl = urls["cover"], thumbUrl = urls["thumb"] });
         }
     }
+
+    private const int ContentImageMaxWidth = 1400;
+
+    /// <summary>Uploads a photo to be inserted inline in a blog post's rich-text body (see
+    /// AdminBlogEditorComponent's toolbar). Unlike the cover/card/detail variants above, this
+    /// never crops - a photo dropped into running text should keep its own aspect ratio - it
+    /// only scales down if wider than ContentImageMaxWidth, to keep page weight reasonable; a
+    /// smaller source image is kept as-is rather than upscaled.</summary>
+    [HttpPost("blog-content-image")]
+    [RequestSizeLimit(MaxUploadSizeBytes)]
+    public async Task<IActionResult> UploadBlogContentImage(IFormFile file)
+    {
+        if (file is null || file.Length == 0)
+            return BadRequest(new { message = "No file was uploaded." });
+
+        if (file.Length > MaxUploadSizeBytes)
+            return BadRequest(new { message = "Image must be 8 MB or smaller." });
+
+        var extension = Path.GetExtension(file.FileName);
+        if (!AllowedExtensions.Contains(extension))
+            return BadRequest(new { message = "Only JPG, PNG, or WEBP images are allowed." });
+
+        Image original;
+        try
+        {
+            using var inputStream = file.OpenReadStream();
+            original = await Image.LoadAsync(inputStream);
+        }
+        catch (UnknownImageFormatException)
+        {
+            return BadRequest(new { message = "That file isn't a readable image - it may be corrupted or not actually a photo." });
+        }
+
+        using (original)
+        {
+            var webRoot = _env.WebRootPath ?? Path.Combine(_env.ContentRootPath, "wwwroot");
+            var imageId = Guid.NewGuid();
+            var uploadDir = Path.Combine(webRoot, "uploads", "blog-content", imageId.ToString());
+            Directory.CreateDirectory(uploadDir);
+
+            var publicBaseUrl = _config["PublicBaseUrl"];
+            var baseUrl = string.IsNullOrWhiteSpace(publicBaseUrl)
+                ? $"{Request.Scheme}://{Request.Host}"
+                : publicBaseUrl.TrimEnd('/');
+
+            using var clone = original.Width > ContentImageMaxWidth
+                ? original.Clone(ctx =>
+                {
+                    var scale = (double)ContentImageMaxWidth / original.Width;
+                    var targetHeight = Math.Max(1, (int)Math.Round(original.Height * scale));
+                    ctx.Resize(ContentImageMaxWidth, targetHeight);
+                })
+                : original.Clone(ctx => { }); // no resize needed - already within the max width
+
+            const string fileName = "image.jpg";
+            var fullPath = Path.Combine(uploadDir, fileName);
+            await clone.SaveAsJpegAsync(fullPath, new JpegEncoder { Quality = 85 });
+
+            return Ok(new { url = $"{baseUrl}/uploads/blog-content/{imageId}/{fileName}" });
+        }
+    }
 }
