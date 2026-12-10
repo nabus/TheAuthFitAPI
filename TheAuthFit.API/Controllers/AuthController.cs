@@ -76,12 +76,10 @@ public class AuthController : ControllerBase
 
         // Checked before anything else - a deactivated/blacklisted shopper is blocked from
         // signing back in at all, regardless of whether their name/email are already on file.
-        if (user != null && user.Status != "ACTIVE")
+        if (user != null)
         {
-            var message = user.Status == "BLACKLISTED"
-                ? "This account has been suspended. Please contact support."
-                : "This account has been deactivated. Please contact support.";
-            return StatusCode(403, new { code = $"ACCOUNT_{user.Status}", message });
+            var blocked = BlockedStatusResult(user);
+            if (blocked != null) return blocked;
         }
 
         // A name is mandatory: orders, delivery and returns all use it. A first-time shopper (or an
@@ -112,6 +110,25 @@ public class AuthController : ControllerBase
         return IssueSession(user);
     }
 
+    /// <summary>
+    /// Alternative to the OTP flow, for a shopper who has set a password from My profile (see
+    /// ProfileController.SetPassword) - just phone + password, no OTP round trip. An account that
+    /// has never set a password (PasswordHash is null) can't use this route at all; it still has
+    /// OTP as its only sign-in method.
+    /// </summary>
+    [HttpPost("login-password")]
+    public async Task<IActionResult> LoginWithPassword(PasswordLoginRequest req)
+    {
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Phone == req.Phone);
+        if (user is null || string.IsNullOrEmpty(user.PasswordHash) || !BCrypt.Net.BCrypt.Verify(req.Password, user.PasswordHash))
+            return Unauthorized(new { message = "Incorrect phone number or password." });
+
+        var blocked = BlockedStatusResult(user);
+        if (blocked != null) return blocked;
+
+        return IssueSession(user);
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private bool PhoneIsProven(string verificationToken, string phone)
@@ -122,6 +139,18 @@ public class AuthController : ControllerBase
 
     private Task<bool> EmailUsedByAnother(string email, Guid? exceptUserId) =>
         _db.Users.AnyAsync(u => u.Email == email && (exceptUserId == null || u.Id != exceptUserId));
+
+    /// <summary>Null when the account is ACTIVE; otherwise the 403 response both the OTP and
+    /// password login routes return, so a deactivated/blacklisted shopper is blocked the same
+    /// way regardless of which method they tried to sign in with.</summary>
+    private IActionResult? BlockedStatusResult(AppUser user)
+    {
+        if (user.Status == "ACTIVE") return null;
+        var message = user.Status == "BLACKLISTED"
+            ? "This account has been suspended. Please contact support."
+            : "This account has been deactivated. Please contact support.";
+        return StatusCode(403, new { code = $"ACCOUNT_{user.Status}", message });
+    }
 
     private IActionResult IssueSession(AppUser user)
     {

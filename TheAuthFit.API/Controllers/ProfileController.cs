@@ -73,11 +73,39 @@ public class ProfileController : ControllerBase
         return Ok(ToDto(user));
     }
 
+    /// <summary>
+    /// Sets the shopper's sign-in password, so /api/auth/login-password works for this phone
+    /// afterwards. The very first time (PasswordHash is still null - this account has only ever
+    /// signed in by OTP) no CurrentPassword is required; changing an existing one does require it.
+    /// </summary>
+    [HttpPut("password")]
+    public async Task<IActionResult> SetPassword(SetPasswordRequest req)
+    {
+        var user = await _db.Users.FindAsync(CurrentUserId);
+        if (user is null) return NotFound();
+
+        if (string.IsNullOrEmpty(req.NewPassword) || req.NewPassword.Length < 8)
+            return BadRequest(new { message = "Password must be at least 8 characters." });
+        if (req.NewPassword.Length > 200)
+            return BadRequest(new { message = "That password is too long." });
+
+        if (!string.IsNullOrEmpty(user.PasswordHash))
+        {
+            if (string.IsNullOrEmpty(req.CurrentPassword) || !BCrypt.Net.BCrypt.Verify(req.CurrentPassword, user.PasswordHash))
+                return BadRequest(new { message = "Current password is incorrect." });
+        }
+
+        user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(req.NewPassword);
+        await _db.SaveChangesAsync();
+        return Ok(ToDto(user));
+    }
+
     private static bool IsValidEmail(string email)
     {
         try { return new MailAddress(email).Address == email; }
         catch { return false; }
     }
 
-    private static ProfileDto ToDto(Models.AppUser u) => new(u.Id, u.Phone, u.FullName, u.Email, u.Gender);
+    private static ProfileDto ToDto(Models.AppUser u) =>
+        new(u.Id, u.Phone, u.FullName, u.Email, u.Gender, !string.IsNullOrEmpty(u.PasswordHash));
 }

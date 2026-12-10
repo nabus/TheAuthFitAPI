@@ -6,9 +6,16 @@ public record VerifyOtpRequest(string Target, string Purpose, string Code);
 /// <summary>Phone is mandatory (E.164, e.g. "+91XXXXXXXXXX"); email is optional; used for both login and signup.</summary>
 /// <summary>VerificationToken is the proof returned by /verify-otp - login is refused without it.</summary>
 public record CustomerLoginRequest(string Phone, string VerificationToken, string? Email, string? FullName);
+/// <summary>Alternative to the OTP flow above, for a shopper who has set a password (see
+/// SetPasswordRequest) - just phone + password, no verificationToken involved.</summary>
+public record PasswordLoginRequest(string Phone, string Password);
 // ---------- Customer profile ----------
-public record ProfileDto(Guid Id, string Phone, string? FullName, string? Email, string? Gender);
+public record ProfileDto(Guid Id, string Phone, string? FullName, string? Email, string? Gender, bool HasPassword);
 public record UpdateProfileRequest(string FullName, string? Email, string? Gender);
+/// <summary>Sets or changes the shopper's optional sign-in password. CurrentPassword is required
+/// only when the account already has one (HasPassword on ProfileDto) - the very first time a
+/// shopper (who's only ever used OTP) sets a password, there's nothing to confirm against.</summary>
+public record SetPasswordRequest(string? CurrentPassword, string NewPassword);
 
 public record AdminLoginRequest(string Username, string Password);
 public record AuthResponse(string Token, DateTime ExpiresAt, object User);
