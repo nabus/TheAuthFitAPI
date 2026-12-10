@@ -33,7 +33,7 @@ public class BotController : ControllerBase
     public BotController(ApplicationDbContext db, IConfiguration config) { _db = db; _config = config; }
 
     private string SiteUrl => (_config["PublicBaseUrl"] ?? $"{Request.Scheme}://{Request.Host}").TrimEnd('/');
-    private const string SiteDescription = "Considered basics, made to actually fit. Fabrics that hold their shape, sizing that doesn't lie.";
+    private const string SiteDescription = "Gym wear, sportswear and gear built for how you actually train. Fabrics that hold up through every rep, sizing that doesn't lie.";
     private static readonly JsonSerializerOptions JsonOpts = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     [HttpGet("home")]
@@ -92,7 +92,7 @@ public class BotController : ControllerBase
               .Append(WebUtility.HtmlEncode(p.Name)).Append("</a> - ₹").Append(p.Price.ToString("0")).Append("</li>\n");
         sb.Append("</ul>\n");
 
-        return Content(BuildHtml("The Auth Fit | Considered basics, made to actually fit", SiteDescription, $"{site}/assets/brand/logo-black.png", $"{site}/", sb.ToString(), jsonLd), "text/html");
+        return Content(BuildHtml("The Auth Fit | Gym Wear & Sportswear Built to Train In", SiteDescription, $"{site}/assets/brand/logo-black.png", $"{site}/", sb.ToString(), jsonLd), "text/html");
     }
 
     [HttpGet("shop")]

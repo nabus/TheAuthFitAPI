@@ -37,7 +37,7 @@ public class ShareController : ControllerBase
     // reusing it here keeps "what domain is this site on" defined in exactly one place.
     private string SiteUrl => (_config["PublicBaseUrl"] ?? $"{Request.Scheme}://{Request.Host}").TrimEnd('/');
 
-    private const string DefaultDescription = "Considered basics, made to actually fit. Fabrics that hold their shape, sizing that doesn't lie.";
+    private const string DefaultDescription = "Gym wear, sportswear and gear built for how you actually train. Fabrics that hold up through every rep, sizing that doesn't lie.";
 
     [HttpGet("product/{slug}")]
     public async Task<IActionResult> Product(string slug)
