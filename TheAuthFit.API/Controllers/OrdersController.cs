@@ -692,15 +692,18 @@ public class OrdersController : ControllerBase
     }
 
     /// <summary>
-    /// Customer self-cancel: only while the order is PAID or PACKED - once it's SHIPPED or
-    /// DELIVERED, the courier is already involved, so Returns is the right flow instead. If
-    /// Shiprocket already has a shipment on this order (status was PACKED), its cancel API is
-    /// called too so the pickup doesn't still go ahead; a failure there doesn't block the
-    /// cancellation itself, it's just reported back so admin can cancel it by hand in
-    /// Shiprocket's dashboard as a fallback - same philosophy as the shipment-creation call.
+    /// Customer self-cancel: while the order is PENDING_PAYMENT (never paid - e.g. the Razorpay
+    /// popup was closed or the payment failed), PAID or PACKED - once it's SHIPPED or DELIVERED,
+    /// the courier is already involved, so Returns is the right flow instead. If Shiprocket
+    /// already has a shipment on this order (status was PACKED), its cancel API is called too so
+    /// the pickup doesn't still go ahead; a failure there doesn't block the cancellation itself,
+    /// it's just reported back so admin can cancel it by hand in Shiprocket's dashboard as a
+    /// fallback - same philosophy as the shipment-creation call.
     /// This only flips the order's status; it does NOT auto-refund - admin reviews and issues
     /// the refund from the Orders screen (AdminOrdersController.IssueRefund), same as a
-    /// return's refund is a separate, deliberate admin action.
+    /// return's refund is a separate, deliberate admin action. There's nothing to refund at all
+    /// for a PENDING_PAYMENT order, since money was never actually taken - see the refund-note
+    /// logic at the bottom of this method.
     /// </summary>
     [HttpPost("{id:guid}/cancel")]
     public async Task<IActionResult> CancelOrder(Guid id, CancelOrderRequest req)
@@ -708,7 +711,7 @@ public class OrdersController : ControllerBase
         var order = await _db.Orders.FirstOrDefaultAsync(o => o.Id == id && o.UserId == CurrentUserId);
         if (order is null) return NotFound();
 
-        if (order.Status != "PAID" && order.Status != "PACKED")
+        if (order.Status != "PENDING_PAYMENT" && order.Status != "PAID" && order.Status != "PACKED")
             return BadRequest(new { message = "This order can no longer be cancelled online - once it's shipped, please file a return instead." });
 
         string? shiprocketError = null;
@@ -745,11 +748,12 @@ public class OrdersController : ControllerBase
         var buyer = await _db.Users.FindAsync(order.UserId);
         if (buyer != null) await _notifications.SendOrderCancelledAsync(order, buyer);
 
-        // This order was paid (PaymentStatus is only ever SUCCESS by the time Status can be
-        // PAID/PACKED), so there's always money to give back here - let the customer know
-        // it's coming rather than leaving them to wonder, even though the actual Razorpay
-        // refund is a separate, deliberate admin action (AdminOrdersController.IssueRefund).
-        var refundNote = " Your payment will be refunded to your original payment method within 5-7 working days.";
+        // Only PAID/PACKED orders actually took money (PaymentStatus is SUCCESS by the time
+        // Status reaches either of those) - a PENDING_PAYMENT order was never charged, so there's
+        // nothing to refund and saying there is would just confuse the customer.
+        var refundNote = order.PaymentStatus == "SUCCESS"
+            ? " Your payment will be refunded to your original payment method within 5-7 working days."
+            : "";
         return Ok(new { message = (shiprocketError ?? "Order cancelled.") + refundNote });
     }
 
