@@ -122,7 +122,7 @@ public class InvoiceService : IInvoiceService
                     {
                         c.Item().Text($"Subtotal: Rs. {order.Subtotal:F2}");
                         if (order.DiscountAmount > 0) c.Item().Text($"Discount: -Rs. {order.DiscountAmount:F2}");
-                        c.Item().Text($"Shipping: Rs. {order.ShippingFee:F2} (Free)");
+                        c.Item().Text(order.ShippingFee > 0 ? $"Shipping: Rs. {order.ShippingFee:F2}" : "Shipping: Rs. 0.00 (Free)");
                         // Prices are GST-inclusive - this is the GST portion already counted in
                         // Subtotal above, shown for the buyer's reference only. It is NOT added
                         // again below: Total = Subtotal - Discount + Shipping.

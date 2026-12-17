@@ -39,9 +39,12 @@ public class OrdersController : ControllerBase
     private Guid CurrentUserId => Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
     // Tax is informational only now (GST portion already baked into each product's price - see
-    // product.GstPercent) - it is never added on top of Subtotal. Shipping is always free, kept
-    // as its own field (always 0) rather than removed so the Order table/frontend/invoice don't
-    // need a separate "no shipping" code path.
+    // product.GstPercent) - it is never added on top of Subtotal.
+    //
+    // Flat shipping fee below a cart-value threshold (see ShippingThreshold/ShippingFeeAmount
+    // below): checked against the raw cart Subtotal, before any coupon/bundle/loyalty/gift-card
+    // discount is applied - a coupon stacked just to dip under the threshold and dodge the fee
+    // doesn't work, since by the time discount is known the threshold check has already run.
     private record Pricing(decimal Subtotal, decimal Discount, decimal Shipping, decimal Tax, decimal Total, Coupon? Coupon,
         bool FirstOrderApplied = false, decimal BundleDiscountAmount = 0, decimal? BundleDiscountPercent = null,
         int PointsRedeemed = 0, decimal PointsDiscountAmount = 0, int LoyaltyBalance = 0,
@@ -49,6 +52,13 @@ public class OrdersController : ControllerBase
 
     // First-order offer: the FIRST10 coupon (a row in `coupons`, see 007_first10_coupon.sql) is applied automatically.
     private const string FirstOrderCode = "FIRST10";
+
+    // Flat shipping fee for a cart below this value - strictly below-or-equal pays the fee, only
+    // a subtotal strictly GREATER than this ships free (an order of exactly Rs. 649 still pays
+    // Rs. 49). Shown on the cart page and at checkout (CartComponent/CheckoutComponent) so a
+    // shopper sees it before paying, not as a surprise on the invoice.
+    private const decimal ShippingThreshold = 649m;
+    private const decimal ShippingFeeAmount = 49m;
 
     // Loyalty points: see LoyaltyTransaction's own doc comment for the ledger model. A point is
     // worth Rs. 0.5 as a checkout discount; redeeming fewer than 100 at once is ignored rather
@@ -200,10 +210,11 @@ public class OrdersController : ControllerBase
             discount += giftCardAmountRedeemed;
         }
 
-        // Shipping is always free - no threshold anymore, just a flat 0. GST is NOT added here:
-        // it's already inside subtotal (see gstIncluded above), so the total is just subtotal
-        // minus discount.
-        const decimal shippingFee = 0;
+        // Flat shipping fee below the threshold, checked against the raw Subtotal computed at
+        // the top of this method - before coupon/bundle/loyalty/gift-card discount, see the
+        // Pricing record's own doc comment for why. GST is NOT added here: it's already inside
+        // subtotal (see gstIncluded above), so the total is subtotal minus discount plus shipping.
+        var shippingFee = subtotal > ShippingThreshold ? 0m : ShippingFeeAmount;
         var total = subtotal - discount + shippingFee;
         return (new Pricing(subtotal, discount, shippingFee, gstIncluded, total, coupon,
             firstOrderApplied, bundleDiscountAmount, bundleDiscountPercent,
