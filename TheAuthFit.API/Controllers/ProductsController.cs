@@ -578,7 +578,8 @@ public class ProductsController : ControllerBase
             p.Variants.Where(v => v.IsActive).Select(v => new ProductVariantDto(
                 v.Id, v.SizeLookup?.Code, v.ColorLookupId, v.ColorLookup?.Label, v.ColorLookup?.SwatchHex,
                 v.PriceOverride ?? p.DiscountPrice ?? p.BasePrice, v.StockQty, v.IsActive,
-                v.AllowPreorder, v.PreorderEta)).ToList());
+                v.AllowPreorder, v.PreorderEta)).ToList(),
+            p.FabricDetails);
 
         return Ok(dto);
     }

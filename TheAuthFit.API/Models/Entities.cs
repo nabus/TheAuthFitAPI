@@ -46,6 +46,10 @@ public class Product
     public string Name { get; set; } = default!;
     public string Slug { get; set; } = default!;
     public string? Description { get; set; }
+    /// <summary>Free text, e.g. "95% Cotton, 5% Elastane - Machine wash cold" - shown in its own
+    /// "Fabric & Care" section on the product page, near the description. Null/empty hides that
+    /// section entirely rather than showing an empty heading.</summary>
+    public string? FabricDetails { get; set; }
     public int? BrandId { get; set; }
     public Brand? Brand { get; set; }
     public decimal BasePrice { get; set; }

@@ -69,7 +69,8 @@ public class AdminProductsController : ControllerBase
             p.Images.OrderBy(i => i.SortOrder).Select(i => new AdminProductImageDto(
                 i.Id, i.ImageUrl, i.CardUrl, i.ThumbUrl, i.ColorLookupId)).ToList(),
             p.Variants.Select(v => new AdminProductVariantDto(v.Id, v.SizeLookupId, v.ColorLookupId,
-                v.VariantSku, v.PriceOverride, v.StockQty, v.ReorderLevel, v.AllowPreorder, v.PreorderEta)).ToList());
+                v.VariantSku, v.PriceOverride, v.StockQty, v.ReorderLevel, v.AllowPreorder, v.PreorderEta)).ToList(),
+            p.FabricDetails);
 
         return Ok(dto);
     }
@@ -84,7 +85,7 @@ public class AdminProductsController : ControllerBase
         var product = new Product
         {
             Sku = req.Sku, Name = req.Name, Slug = req.Slug, Description = req.Description,
-            BrandId = req.BrandId,
+            BrandId = req.BrandId, FabricDetails = req.FabricDetails,
             BasePrice = req.BasePrice, DiscountPrice = req.DiscountPrice, GstPercent = req.GstPercent
         };
         product.Images = req.Images.Select((img, i) => new ProductImage
@@ -120,7 +121,7 @@ public class AdminProductsController : ControllerBase
         if (product is null) return NotFound();
 
         product.Name = req.Name; product.Slug = req.Slug; product.Description = req.Description;
-        product.BrandId = req.BrandId;
+        product.BrandId = req.BrandId; product.FabricDetails = req.FabricDetails;
         product.BasePrice = req.BasePrice; product.DiscountPrice = req.DiscountPrice;
         product.GstPercent = req.GstPercent; product.UpdatedAt = DateTime.UtcNow;
 

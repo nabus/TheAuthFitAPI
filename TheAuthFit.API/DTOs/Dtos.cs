@@ -103,12 +103,12 @@ public record ProductVariantDto(Guid Id, string? Size, int? ColorLookupId, strin
 
 public record ProductDetailDto(Guid Id, string Sku, string Name, string Slug, string? Description,
     string? BrandName, List<string> CategoryNames, bool IsUnisex, decimal BasePrice, decimal? DiscountPrice,
-    List<ProductImageDto> Images, List<ProductVariantDto> Variants);
+    List<ProductImageDto> Images, List<ProductVariantDto> Variants, string? FabricDetails);
 
 public record UpsertProductRequest(
     string Sku, string Name, string Slug, string? Description,
     int? BrandId, List<int> CategoryIds, decimal BasePrice, decimal? DiscountPrice, decimal GstPercent,
-    List<UpsertImageRequest> Images, List<UpsertVariantRequest> Variants);
+    List<UpsertImageRequest> Images, List<UpsertVariantRequest> Variants, string? FabricDetails = null);
 
 /// <summary>All three URLs come straight from one upload response - see AdminUploadsController.</summary>
 public record UpsertImageRequest(string DetailUrl, string CardUrl, string ThumbUrl, int? ColorLookupId);
@@ -237,7 +237,7 @@ public record AdminProductVariantDto(Guid Id, int? SizeLookupId, int? ColorLooku
     decimal? PriceOverride, int StockQty, int ReorderLevel, bool AllowPreorder, string? PreorderEta);
 public record AdminProductDetailDto(Guid Id, string Sku, string Name, string Slug, string? Description,
     int? BrandId, List<int> CategoryIds, decimal BasePrice, decimal? DiscountPrice, decimal GstPercent,
-    List<AdminProductImageDto> Images, List<AdminProductVariantDto> Variants);
+    List<AdminProductImageDto> Images, List<AdminProductVariantDto> Variants, string? FabricDetails);
 
 /// <summary>"Frequently bought together" pairing, as shown on the admin edit form's picker -
 /// one admin-chosen product (up to 3 per product), with just enough shown to identify it.</summary>
