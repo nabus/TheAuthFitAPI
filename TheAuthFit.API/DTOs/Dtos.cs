@@ -17,6 +17,12 @@ public record UpdateProfileRequest(string FullName, string? Email, string? Gende
 /// shopper (who's only ever used OTP) sets a password, there's nothing to confirm against.</summary>
 public record SetPasswordRequest(string? CurrentPassword, string NewPassword);
 
+/// <summary>The one place these three independent opt-outs are shown together. Transactional
+/// emails (order confirmation/shipped/delivered/refund) are deliberately not listed here -
+/// they're never optional.</summary>
+public record NotificationPreferencesDto(bool NewsletterSubscribed, bool AbandonedCartEmailOptOut, int StockAlertCount, string? Email);
+public record UpdateNotificationPreferencesRequest(bool NewsletterSubscribed, bool AbandonedCartEmailOptOut);
+
 public record AdminLoginRequest(string Username, string Password);
 public record AuthResponse(string Token, DateTime ExpiresAt, object User);
 
@@ -77,6 +83,20 @@ public record ProductListItemDto(Guid Id, string Name, string Slug, string? Prim
 
 /// <summary>A single gallery photo with its three purpose-cropped variants, optionally tagged to one color.</summary>
 public record ProductImageDto(string DetailUrl, string CardUrl, string ThumbUrl, int? ColorLookupId);
+
+/// <summary>Same shape as ProductListItemDto plus SoleVariantId: set only when the paired
+/// product has exactly one active variant (e.g. a one-size accessory), letting the "Frequently
+/// bought together" strip offer a one-click add instead of sending the shopper to pick a size.</summary>
+public record ProductPairingItemDto(Guid Id, string Name, string Slug, string? PrimaryImageUrl,
+    int? PrimaryColorLookupId, decimal Price, decimal? DiscountPrice, string? BrandName,
+    bool InStock, bool IsUnisex, double? AverageRating, int ReviewCount, bool IsBestseller,
+    int TotalStockQty, Guid? SoleVariantId);
+
+/// <summary>"Runs small/large" hint derived from WRONG_SIZE exchange data - see
+/// ProductsController.SizeFitHint for how it's computed. Hint is null (and should not be shown)
+/// until there's both enough WRONG_SIZE exchange history for this product and a clear majority
+/// direction in it - SampleSize is how many usable (size-comparable) exchanges that's based on.</summary>
+public record SizeFitHintDto(string? Hint, int SampleSize);
 
 public record ProductVariantDto(Guid Id, string? Size, int? ColorLookupId, string? Color, string? ColorHex,
     decimal Price, int StockQty, bool IsActive, bool AllowPreorder, string? PreorderEta);
@@ -150,6 +170,13 @@ public record OrderDetailDto(Guid Id, string OrderNumber, string Status, string 
 
 public record UpdateOrderStatusRequest(string Status, string? Note, string? CourierName, string? TrackingNumber, string? TrackingUrl);
 
+public record ReorderRequest(string SessionId);
+/// <summary>One line that didn't make it into the cart unchanged - either skipped entirely
+/// (Message explains why: no longer available, out of stock) or added at a reduced quantity
+/// (Message says how many of how many were actually added).</summary>
+public record ReorderNoteDto(string ProductName, string Message);
+public record ReorderResultDto(int AddedCount, List<ReorderNoteDto> Notes);
+
 /// <summary>Bulk status change for the admin Orders grid's row-checkbox selection - see
 /// AdminOrdersController.BulkUpdateStatus. Deliberately simpler than the single-order
 /// UpdateStatus: no courier/tracking fields (those are per-order) and no Shiprocket call, since
@@ -211,6 +238,13 @@ public record AdminProductVariantDto(Guid Id, int? SizeLookupId, int? ColorLooku
 public record AdminProductDetailDto(Guid Id, string Sku, string Name, string Slug, string? Description,
     int? BrandId, List<int> CategoryIds, decimal BasePrice, decimal? DiscountPrice, decimal GstPercent,
     List<AdminProductImageDto> Images, List<AdminProductVariantDto> Variants);
+
+/// <summary>"Frequently bought together" pairing, as shown on the admin edit form's picker -
+/// one admin-chosen product (up to 3 per product), with just enough shown to identify it.</summary>
+public record AdminProductPairingDto(Guid ProductId, string Name, string Sku, string? ThumbUrl, bool IsActive);
+/// <summary>Replaces the full set of pairings for this product - not a patch/append, since the
+/// admin edit form always submits its complete current picker selection. Capped at 3 server-side.</summary>
+public record UpdateProductPairingsRequest(List<Guid> PairedProductIds);
 
 // ---------- Returns ----------
 /// <summary>One order line the shopper could file a return against, with whether they already have.
@@ -333,7 +367,12 @@ public record ContactRequestDto(string Name, string Email, string? Phone, string
 /// the smallest redemption OrdersController.ComputePricing will accept (a smaller request is
 /// silently ignored, not rejected); EarnDivisor is "1 point per Rs. X of subtotal" - see
 /// OrdersController.VerifyPayment for where points are actually awarded.</summary>
-public record LoyaltyBalanceDto(int Balance, decimal PointValue, int MinRedeem, decimal EarnDivisor);
+/// <summary>Tier is BRONZE/SILVER/GOLD, computed from lifetime spend - see LoyaltyTierService.
+/// NextTierSpend is how much more the shopper needs to spend to reach the next tier up (null at
+/// GOLD, the top tier). PointsMultiplier is the current tier's earn multiplier, AlwaysFreeShipping
+/// whether it overrides the usual cart-value shipping threshold.</summary>
+public record LoyaltyBalanceDto(int Balance, decimal PointValue, int MinRedeem, decimal EarnDivisor,
+    string Tier, decimal LifetimeSpend, decimal? NextTierSpend, decimal PointsMultiplier, bool AlwaysFreeShipping);
 public record LoyaltyTransactionDto(long Id, string Type, int Points, string? Description, DateTime CreatedAt, string? OrderNumber);
 public record AdminLoyaltyAdjustRequest(int Points, string Reason); // Points: positive to credit, negative to debit
 

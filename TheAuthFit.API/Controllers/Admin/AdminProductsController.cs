@@ -223,4 +223,48 @@ public class AdminProductsController : ControllerBase
         await _db.SaveChangesAsync();
         return NoContent();
     }
+
+    /// <summary>Current "Frequently bought together" picks for this product, in display order -
+    /// prefills the picker on the admin edit form.</summary>
+    [HttpGet("{id}/pairings")]
+    public async Task<IActionResult> GetPairings(Guid id)
+    {
+        var pairings = await _db.ProductPairings.Where(pp => pp.ProductId == id)
+            .OrderBy(pp => pp.SortOrder)
+            .Select(pp => new AdminProductPairingDto(
+                pp.PairedProductId, pp.PairedProduct!.Name, pp.PairedProduct.Sku,
+                pp.PairedProduct.Images.OrderBy(i => i.SortOrder).Select(i => i.ThumbUrl).FirstOrDefault(),
+                pp.PairedProduct.IsActive))
+            .ToListAsync();
+        return Ok(pairings);
+    }
+
+    /// <summary>
+    /// Replaces this product's whole "Frequently bought together" set in one go (not a patch) -
+    /// capped at 3 and silently drops the product itself if it's somehow in the list, rather
+    /// than erroring, since the admin picker UI should never be able to produce that anyway.
+    /// </summary>
+    [Authorize(Policy = "AdminManage")]
+    [HttpPut("{id}/pairings")]
+    public async Task<IActionResult> SetPairings(Guid id, UpdateProductPairingsRequest req)
+    {
+        var product = await _db.Products.FindAsync(id);
+        if (product is null) return NotFound();
+
+        var pairedIds = (req.PairedProductIds ?? new()).Where(pid => pid != id).Distinct().Take(3).ToList();
+        if (pairedIds.Count > 0)
+        {
+            var validCount = await _db.Products.CountAsync(p => pairedIds.Contains(p.Id));
+            if (validCount != pairedIds.Count)
+                return BadRequest(new { message = "One or more selected products could not be found." });
+        }
+
+        var existing = await _db.ProductPairings.Where(pp => pp.ProductId == id).ToListAsync();
+        _db.ProductPairings.RemoveRange(existing);
+        for (var i = 0; i < pairedIds.Count; i++)
+            _db.ProductPairings.Add(new ProductPairing { ProductId = id, PairedProductId = pairedIds[i], SortOrder = i });
+
+        await _db.SaveChangesAsync();
+        return NoContent();
+    }
 }

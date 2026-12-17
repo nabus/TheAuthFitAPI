@@ -26,6 +26,12 @@ public class ProductsController : ControllerBase
     // not after a wait.
     private static readonly TimeSpan AggregateCacheTtl = TimeSpan.FromMinutes(10);
 
+    // "Runs small/large" hint thresholds (see SizeFitHint) - deliberately conservative: a
+    // handful of exchanges isn't a pattern, and a near-even split isn't a clear signal either,
+    // so both a minimum sample and a clear majority are required before anything is shown.
+    private const int MinSizeFitSampleSize = 5;
+    private const decimal SizeFitMajorityThreshold = 0.6m;
+
     /// <summary>
     /// A product is shown with the "Unisex" badge when it's explicitly tagged with the
     /// Unisex category (not inferred from having both Men and Women - a dedicated
@@ -445,6 +451,110 @@ public class ProductsController : ControllerBase
         }).ToList();
 
         return Ok(items);
+    }
+
+    /// <summary>
+    /// Admin-curated "Frequently bought together" - up to 3 products, in the admin's chosen
+    /// order (see AdminProductsController.GetPairings/SetPairings). Deliberately NOT inferred
+    /// from order history; a pairing that's gone inactive since it was picked is silently
+    /// skipped rather than shown as a dead card. SoleVariantId is set only when the paired
+    /// product has exactly one active variant (e.g. a one-size accessory) - the frontend uses
+    /// that to offer a one-click add, and otherwise links to the product page so the shopper
+    /// can pick a size/color first.
+    /// </summary>
+    [HttpGet("{slug}/frequently-bought-together")]
+    public async Task<IActionResult> FrequentlyBoughtTogether(string slug)
+    {
+        var productId = await _db.Products.Where(p => p.Slug == slug && p.IsActive)
+            .Select(p => (Guid?)p.Id).FirstOrDefaultAsync();
+        if (productId is null) return NotFound();
+
+        var pairedIds = await _db.ProductPairings.Where(pp => pp.ProductId == productId)
+            .OrderBy(pp => pp.SortOrder).Select(pp => pp.PairedProductId).ToListAsync();
+        if (pairedIds.Count == 0) return Ok(new List<ProductPairingItemDto>());
+
+        var raw = await _db.Products.Where(p => pairedIds.Contains(p.Id) && p.IsActive)
+            .Select(p => new
+            {
+                p.Id, p.Name, p.Slug,
+                PrimaryImageUrl = p.Images.Where(i => i.IsPrimary).OrderBy(i => i.SortOrder).Select(i => i.CardUrl).FirstOrDefault()
+                    ?? p.Images.OrderBy(i => i.SortOrder).Select(i => i.CardUrl).FirstOrDefault(),
+                PrimaryColorLookupId = p.Images.Where(i => i.IsPrimary).OrderBy(i => i.SortOrder).Select(i => i.ColorLookupId).FirstOrDefault()
+                    ?? p.Images.OrderBy(i => i.SortOrder).Select(i => i.ColorLookupId).FirstOrDefault(),
+                p.BasePrice, p.DiscountPrice, BrandName = p.Brand != null ? p.Brand.Name : null,
+                InStock = p.Variants.Any(v => v.IsActive && v.StockQty > 0),
+                TotalStockQty = p.Variants.Where(v => v.IsActive).Sum(v => (int?)v.StockQty) ?? 0,
+                CategorySlugs = p.Categories.Select(c => c.Slug).ToList(),
+                SoleVariantId = p.Variants.Count(v => v.IsActive) == 1 ? p.Variants.First(v => v.IsActive).Id : (Guid?)null
+            }).ToListAsync();
+
+        var byId = raw.ToDictionary(x => x.Id);
+        var ratings = await GetRatingStats();
+        var bestsellers = await GetBestsellerProductIds();
+
+        var items = pairedIds.Where(byId.ContainsKey).Select(pid =>
+        {
+            var p = byId[pid];
+            ratings.TryGetValue(p.Id, out var rating);
+            return new ProductPairingItemDto(
+                p.Id, p.Name, p.Slug, p.PrimaryImageUrl, p.PrimaryColorLookupId, p.BasePrice, p.DiscountPrice,
+                p.BrandName, p.InStock, ComputeIsUnisex(p.CategorySlugs),
+                rating.Count > 0 ? Math.Round(rating.Average, 1) : null, rating.Count,
+                bestsellers.Contains(p.Id), p.TotalStockQty, p.SoleVariantId);
+        }).ToList();
+
+        return Ok(items);
+    }
+
+    /// <summary>
+    /// "Runs small/large" hint, derived from WRONG_SIZE exchange history: a shopper exchanging
+    /// into a bigger size means the size they bought ran small, and vice versa. Only exchanges
+    /// (not plain refunds, which carry no "exchanged to" size) on APPROVED/COMPLETED returns
+    /// count - a still-pending or rejected request hasn't been vetted as a genuine sizing issue.
+    /// Returns Hint: null until both MinSizeFitSampleSize usable exchanges exist for this
+    /// product AND one direction has a clear majority (SizeFitMajorityThreshold) - a noisy or
+    /// near-even split shows nothing rather than a misleading guess.
+    /// </summary>
+    [HttpGet("{slug}/size-fit-hint")]
+    public async Task<IActionResult> SizeFitHint(string slug)
+    {
+        var productId = await _db.Products.Where(p => p.Slug == slug && p.IsActive)
+            .Select(p => (Guid?)p.Id).FirstOrDefaultAsync();
+        if (productId is null) return NotFound();
+
+        var qualifying = await _db.ReturnRequests
+            .Where(r => r.Reason == "WRONG_SIZE" && r.Type == "EXCHANGE" && r.ExchangeToSizeSnapshot != null
+                && (r.Status == "APPROVED" || r.Status == "COMPLETED"))
+            .Join(_db.OrderItems, r => r.OrderItemId, oi => oi.Id,
+                (r, oi) => new { r.ExchangeToSizeSnapshot, oi.SizeSnapshot, oi.VariantId })
+            .Join(_db.ProductVariants, x => x.VariantId, v => v.Id,
+                (x, v) => new { x.ExchangeToSizeSnapshot, x.SizeSnapshot, v.ProductId })
+            .Where(x => x.ProductId == productId)
+            .ToListAsync();
+
+        var sizeOrder = await _db.LookupValues.Where(l => l.LookupType!.Code == "SIZE")
+            .ToDictionaryAsync(l => l.Label, l => l.SortOrder);
+
+        int ranSmall = 0, ranLarge = 0, usable = 0;
+        foreach (var q in qualifying)
+        {
+            if (q.SizeSnapshot is null || q.ExchangeToSizeSnapshot is null) continue;
+            if (!sizeOrder.TryGetValue(q.SizeSnapshot, out var fromOrder)) continue;
+            if (!sizeOrder.TryGetValue(q.ExchangeToSizeSnapshot, out var toOrder)) continue;
+            if (toOrder == fromOrder) continue;
+
+            usable++;
+            if (toOrder > fromOrder) ranSmall++; // exchanged UP a size - the one they bought ran small
+            else ranLarge++; // exchanged DOWN a size - the one they bought ran large
+        }
+
+        if (usable < MinSizeFitSampleSize) return Ok(new SizeFitHintDto(null, usable));
+
+        string? hint = null;
+        if ((decimal)ranSmall / usable >= SizeFitMajorityThreshold) hint = "RUNS_SMALL";
+        else if ((decimal)ranLarge / usable >= SizeFitMajorityThreshold) hint = "RUNS_LARGE";
+
+        return Ok(new SizeFitHintDto(hint, usable));
     }
 
     [HttpGet("{slug}")]

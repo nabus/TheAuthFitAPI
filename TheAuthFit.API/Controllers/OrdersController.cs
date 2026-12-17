@@ -100,6 +100,14 @@ public class OrdersController : ControllerBase
     private Task<bool> IsFirstTimeBuyer(Guid userId) =>
         _db.Orders.AllAsync(o => o.UserId != userId || o.PaymentStatus != "SUCCESS");
 
+    /// <summary>Same lifetime-spend definition AdminUsersController's "VIP" segment uses (sum of
+    /// paid orders' TotalAmount) - see LoyaltyTierService for the thresholds this feeds into.
+    /// excludeOrderId lets VerifyPayment ask "what tier were they at before this order" rather
+    /// than one that's still being saved counting towards its own multiplier.</summary>
+    private async Task<decimal> GetLifetimeSpend(Guid userId, Guid? excludeOrderId = null) =>
+        await _db.Orders.Where(o => o.UserId == userId && o.PaymentStatus == "SUCCESS" && o.Id != excludeOrderId)
+            .SumAsync(o => (decimal?)o.TotalAmount) ?? 0m;
+
     /// <summary>
     /// Single source of truth for order pricing, used by both the quote and checkout.
     /// Product prices (BasePrice/DiscountPrice/PriceOverride) are GST-inclusive, so GST is never
@@ -214,7 +222,10 @@ public class OrdersController : ControllerBase
         // the top of this method - before coupon/bundle/loyalty/gift-card discount, see the
         // Pricing record's own doc comment for why. GST is NOT added here: it's already inside
         // subtotal (see gstIncluded above), so the total is subtotal minus discount plus shipping.
-        var shippingFee = subtotal > ShippingThreshold ? 0m : ShippingFeeAmount;
+        // Silver/Gold loyalty tiers always ship free, overriding the threshold entirely - see
+        // LoyaltyTierService.
+        var tier = LoyaltyTierService.ComputeTier(await GetLifetimeSpend(userId));
+        var shippingFee = (subtotal > ShippingThreshold || LoyaltyTierService.AlwaysFreeShipping(tier)) ? 0m : ShippingFeeAmount;
         var total = subtotal - discount + shippingFee;
         return (new Pricing(subtotal, discount, shippingFee, gstIncluded, total, coupon,
             firstOrderApplied, bundleDiscountAmount, bundleDiscountPercent,
@@ -439,7 +450,11 @@ public class OrdersController : ControllerBase
                 Description = $"Redeemed at checkout - order {order.OrderNumber}"
             });
         }
-        var earnedPoints = (int)Math.Floor(order.Subtotal / LoyaltyEarnDivisor);
+        // Multiplier is based on the tier the shopper was AT before this order (excludes it,
+        // since it isn't saved as SUCCESS yet at this point anyway) - same reasoning as the
+        // shipping-fee tier check in ComputePricing, just evaluated at a different moment.
+        var tierForEarn = LoyaltyTierService.ComputeTier(await GetLifetimeSpend(order.UserId));
+        var earnedPoints = (int)Math.Floor(order.Subtotal / LoyaltyEarnDivisor * LoyaltyTierService.PointsMultiplierFor(tierForEarn));
         if (earnedPoints > 0)
         {
             _db.LoyaltyTransactions.Add(new LoyaltyTransaction
@@ -582,6 +597,74 @@ public class OrdersController : ControllerBase
             order.RefundId, order.RefundedAmount, order.RefundedAt);
 
         return Ok(dto);
+    }
+
+    /// <summary>
+    /// "Reorder": re-adds this order's items to the given cart session at today's price/stock,
+    /// rather than failing the whole thing the moment one line can't be fulfilled exactly as it
+    /// was. A line is skipped entirely (nothing added) when its variant or product no longer
+    /// exists or has been deactivated, or when it's out of stock and not a preorder variant;
+    /// it's added at a REDUCED quantity (with a note) when some stock remains but less than was
+    /// originally ordered. A preorder-enabled variant is always added at the full original
+    /// quantity regardless of current stock, same as a fresh preorder sale would be. Price is
+    /// deliberately not copied from the old order - the cart always prices at today's
+    /// PriceOverride/DiscountPrice/BasePrice, same as adding it fresh from the product page.
+    /// </summary>
+    [HttpPost("{id:guid}/reorder")]
+    public async Task<IActionResult> Reorder(Guid id, ReorderRequest req)
+    {
+        var order = await _db.Orders.Include(o => o.Items).FirstOrDefaultAsync(o => o.Id == id && o.UserId == CurrentUserId);
+        if (order is null) return NotFound();
+        if (string.IsNullOrWhiteSpace(req.SessionId)) return BadRequest(new { message = "Missing cart session." });
+
+        var cart = await _db.Carts.FirstOrDefaultAsync(c => c.SessionId == req.SessionId);
+        if (cart is null)
+        {
+            cart = new Cart { SessionId = req.SessionId };
+            _db.Carts.Add(cart);
+            await _db.SaveChangesAsync();
+        }
+
+        var variantIds = order.Items.Select(i => i.VariantId).Distinct().ToList();
+        var variants = await _db.ProductVariants.Include(v => v.Product)
+            .Where(v => variantIds.Contains(v.Id)).ToDictionaryAsync(v => v.Id);
+
+        var addedCount = 0;
+        var notes = new List<ReorderNoteDto>();
+
+        foreach (var item in order.Items)
+        {
+            if (!variants.TryGetValue(item.VariantId, out var variant) || variant.Product is null
+                || !variant.IsActive || !variant.Product.IsActive)
+            {
+                notes.Add(new ReorderNoteDto(item.ProductNameSnapshot, "No longer available"));
+                continue;
+            }
+
+            if (variant.StockQty <= 0 && !variant.AllowPreorder)
+            {
+                notes.Add(new ReorderNoteDto(item.ProductNameSnapshot, "Out of stock"));
+                continue;
+            }
+
+            var qtyToAdd = item.Quantity;
+            if (!variant.AllowPreorder && variant.StockQty < qtyToAdd)
+            {
+                qtyToAdd = variant.StockQty;
+                notes.Add(new ReorderNoteDto(item.ProductNameSnapshot, $"Only {qtyToAdd} of {item.Quantity} added - limited stock"));
+            }
+
+            var existingItem = await _db.CartItems.FirstOrDefaultAsync(ci => ci.CartId == cart.Id && ci.VariantId == item.VariantId);
+            if (existingItem != null) existingItem.Quantity += qtyToAdd;
+            else _db.CartItems.Add(new CartItem { CartId = cart.Id, VariantId = item.VariantId, Quantity = qtyToAdd });
+            addedCount++;
+        }
+
+        cart.UpdatedAt = DateTime.UtcNow;
+        cart.ReminderSentAt = null; // contents changed - re-arm the abandoned-cart reminder, same as CartController's own add/update/remove
+        await _db.SaveChangesAsync();
+
+        return Ok(new ReorderResultDto(addedCount, notes));
     }
 
     /// <summary>GST tax invoice PDF for the customer's own order, once payment has succeeded -

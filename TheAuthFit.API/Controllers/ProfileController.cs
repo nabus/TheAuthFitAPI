@@ -100,6 +100,82 @@ public class ProfileController : ControllerBase
         return Ok(ToDto(user));
     }
 
+    /// <summary>
+    /// Notification preferences: consolidates the newsletter subscription (kept in the separate
+    /// NewsletterSubscribers table, keyed by email - see NewsletterController), the
+    /// abandoned-cart reminder opt-out (a flag on this user - see AbandonedCartReminderService),
+    /// and a count of active "notify me when back in stock" subscriptions with a way to clear
+    /// them all at once. Transactional emails are not included - they're never optional.
+    /// </summary>
+    [HttpGet("preferences")]
+    public async Task<IActionResult> GetPreferences()
+    {
+        var user = await _db.Users.FindAsync(CurrentUserId);
+        if (user is null) return NotFound();
+        return Ok(await BuildPreferencesDto(user));
+    }
+
+    [HttpPut("preferences")]
+    public async Task<IActionResult> UpdatePreferences(UpdateNotificationPreferencesRequest req)
+    {
+        var user = await _db.Users.FindAsync(CurrentUserId);
+        if (user is null) return NotFound();
+
+        user.AbandonedCartEmailOptOut = req.AbandonedCartEmailOptOut;
+
+        if (string.IsNullOrWhiteSpace(user.Email))
+        {
+            if (req.NewsletterSubscribed)
+                return BadRequest(new { message = "Add an email address above first to subscribe to the newsletter." });
+        }
+        else
+        {
+            var email = user.Email.Trim().ToLowerInvariant();
+            var sub = await _db.NewsletterSubscribers.FirstOrDefaultAsync(s => s.Email == email);
+            if (req.NewsletterSubscribed)
+            {
+                if (sub is null) _db.NewsletterSubscribers.Add(new Models.NewsletterSubscriber { Email = email });
+                else if (sub.Status == "UNSUBSCRIBED") { sub.Status = "SUBSCRIBED"; sub.UnsubscribedAt = null; }
+            }
+            else if (sub != null && sub.Status == "SUBSCRIBED")
+            {
+                sub.Status = "UNSUBSCRIBED";
+                sub.UnsubscribedAt = DateTime.UtcNow;
+            }
+        }
+
+        await _db.SaveChangesAsync();
+        return Ok(await BuildPreferencesDto(user));
+    }
+
+    /// <summary>Clears every per-product "notify me when back in stock" subscription for this
+    /// shopper in one go, rather than making them hunt down each product page individually.</summary>
+    [HttpDelete("preferences/stock-alerts")]
+    public async Task<IActionResult> ClearStockAlerts()
+    {
+        var alerts = await _db.StockAlerts.Where(a => a.UserId == CurrentUserId).ToListAsync();
+        var variantAlerts = await _db.VariantAvailabilityAlerts.Where(a => a.UserId == CurrentUserId).ToListAsync();
+        _db.StockAlerts.RemoveRange(alerts);
+        _db.VariantAvailabilityAlerts.RemoveRange(variantAlerts);
+        await _db.SaveChangesAsync();
+        return Ok();
+    }
+
+    private async Task<NotificationPreferencesDto> BuildPreferencesDto(Models.AppUser user)
+    {
+        var newsletterSubscribed = false;
+        if (!string.IsNullOrWhiteSpace(user.Email))
+        {
+            var email = user.Email.Trim().ToLowerInvariant();
+            newsletterSubscribed = await _db.NewsletterSubscribers.AnyAsync(s => s.Email == email && s.Status == "SUBSCRIBED");
+        }
+
+        var stockAlertCount = await _db.StockAlerts.CountAsync(a => a.UserId == CurrentUserId)
+            + await _db.VariantAvailabilityAlerts.CountAsync(a => a.UserId == CurrentUserId);
+
+        return new NotificationPreferencesDto(newsletterSubscribed, user.AbandonedCartEmailOptOut, stockAlertCount, user.Email);
+    }
+
     private static bool IsValidEmail(string email)
     {
         try { return new MailAddress(email).Address == email; }

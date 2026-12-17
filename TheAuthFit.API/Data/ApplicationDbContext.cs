@@ -13,6 +13,7 @@ public class ApplicationDbContext : DbContext
     public DbSet<Category> Categories => Set<Category>();
     public DbSet<Product> Products => Set<Product>();
     public DbSet<ProductImage> ProductImages => Set<ProductImage>();
+    public DbSet<ProductPairing> ProductPairings => Set<ProductPairing>();
     public DbSet<ProductVariant> ProductVariants => Set<ProductVariant>();
     public DbSet<InventoryTransaction> InventoryTransactions => Set<InventoryTransaction>();
     public DbSet<AppUser> Users => Set<AppUser>();
@@ -88,6 +89,11 @@ public class ApplicationDbContext : DbContext
 
         b.Entity<Product>().HasMany(p => p.Images).WithOne().HasForeignKey(i => i.ProductId);
         b.Entity<Product>().HasMany(p => p.Variants).WithOne(v => v.Product).HasForeignKey(v => v.ProductId);
+        // Two FKs to the same Products table (ProductId/PairedProductId) - both configured
+        // explicitly so EF never guesses which column backs which navigation.
+        b.Entity<ProductPairing>().ToTable("product_pairings");
+        b.Entity<ProductPairing>().HasOne(pp => pp.Product).WithMany().HasForeignKey(pp => pp.ProductId).OnDelete(DeleteBehavior.Cascade);
+        b.Entity<ProductPairing>().HasOne(pp => pp.PairedProduct).WithMany().HasForeignKey(pp => pp.PairedProductId).OnDelete(DeleteBehavior.Cascade);
         // Explicit join-table configuration: the implicit convention EF Core would use
         // by default doesn't reliably match the exact "product_id"/"category_id" column
         // names already defined in 001_init.sql, so both FK columns are named explicitly

@@ -60,14 +60,20 @@ public class AbandonedCartReminderService : BackgroundService
         var userIds = dueCarts.Select(c => c.UserId!.Value).Distinct().ToList();
         var users = await db.Users.Where(u => userIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u, ct);
 
+        var sentCount = 0;
         foreach (var cart in dueCarts)
         {
             if (!users.TryGetValue(cart.UserId!.Value, out var user)) continue;
+            // Opted out via the Notification preferences panel - leave ReminderSentAt untouched
+            // (rather than marking it sent) so toggling the preference back on makes this cart
+            // eligible again on the very next pass, with no need for the cart to change first.
+            if (user.AbandonedCartEmailOptOut) continue;
             await notifications.SendAbandonedCartReminderAsync(cart, user);
             cart.ReminderSentAt = DateTime.UtcNow;
+            sentCount++;
         }
         await db.SaveChangesAsync(ct);
 
-        _logger.LogInformation("AbandonedCartReminderService sent {Count} reminder(s)", dueCarts.Count);
+        _logger.LogInformation("AbandonedCartReminderService sent {Count} reminder(s)", sentCount);
     }
 }

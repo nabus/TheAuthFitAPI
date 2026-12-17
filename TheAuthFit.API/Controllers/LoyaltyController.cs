@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using TheAuthFit.API.Data;
 using TheAuthFit.API.DTOs;
+using TheAuthFit.API.Services;
 
 namespace TheAuthFit.API.Controllers;
 
@@ -31,7 +32,19 @@ public class LoyaltyController : ControllerBase
     public async Task<IActionResult> Balance()
     {
         var balance = await _db.LoyaltyTransactions.Where(t => t.UserId == CurrentUserId).SumAsync(t => (int?)t.Points) ?? 0;
-        return Ok(new LoyaltyBalanceDto(balance, PointValue, MinRedeem, EarnDivisor));
+
+        var lifetimeSpend = await _db.Orders.Where(o => o.UserId == CurrentUserId && o.PaymentStatus == "SUCCESS")
+            .SumAsync(o => (decimal?)o.TotalAmount) ?? 0m;
+        var tier = LoyaltyTierService.ComputeTier(lifetimeSpend);
+        decimal? nextTierSpend = tier switch
+        {
+            "BRONZE" => LoyaltyTierService.SilverThreshold - lifetimeSpend,
+            "SILVER" => LoyaltyTierService.GoldThreshold - lifetimeSpend,
+            _ => null // already at the top tier
+        };
+
+        return Ok(new LoyaltyBalanceDto(balance, PointValue, MinRedeem, EarnDivisor,
+            tier, lifetimeSpend, nextTierSpend, LoyaltyTierService.PointsMultiplierFor(tier), LoyaltyTierService.AlwaysFreeShipping(tier)));
     }
 
     /// <summary>Newest first, capped at 100 rows - a shopper's own ledger is small enough that

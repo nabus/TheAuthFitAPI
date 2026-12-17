@@ -65,6 +65,20 @@ public class Product
     public List<Category> Categories { get; set; } = new();
 }
 
+/// <summary>Admin-curated "Frequently bought together" pairing - one row per (ProductId,
+/// PairedProductId). Deliberately not inferred from order history - an admin picks these by
+/// hand on the product's edit page (see AdminProductPairingsController).</summary>
+public class ProductPairing
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid ProductId { get; set; }
+    public Product? Product { get; set; }
+    public Guid PairedProductId { get; set; }
+    public Product? PairedProduct { get; set; }
+    public int SortOrder { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+}
+
 public class ProductImage
 {
     public int Id { get; set; }
@@ -139,6 +153,11 @@ public class AppUser
     /// <summary>Refer & Earn: this user's own shareable code (e.g. "RAHUL4821"), generated
     /// lazily the first time they open the Refer & Earn page. Null until then.</summary>
     public string? ReferralCode { get; set; }
+    /// <summary>Set from the Notification preferences panel on My profile. Checked by
+    /// AbandonedCartReminderService before it emails this user about a cart they left behind -
+    /// does not affect transactional emails (order confirmation/shipped/delivered/refund),
+    /// which are never optional.</summary>
+    public bool AbandonedCartEmailOptOut { get; set; } = false;
 
     /// <summary>ACTIVE (default) | DEACTIVATED (soft block - reversible, e.g. a requested account
     /// closure or suspicious-but-unconfirmed activity: blocks login only) | BLACKLISTED (hard
