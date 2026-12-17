@@ -27,6 +27,21 @@ public record PincodeServiceabilityResult(
     string? EstimatedDelivery,
     bool CodAvailable);
 
+/// <summary>One entry from Shiprocket's own shipment-tracking activity log (courier scan
+/// events), oldest-first as Shiprocket returns them - shown as a timeline on the admin
+/// Shipments page. Date/Status/Location are passed through exactly as Shiprocket phrases them,
+/// same display-only treatment as PincodeServiceabilityResult.EstimatedDelivery above.</summary>
+public record ShiprocketTrackingActivity(string? Date, string? Status, string? Location);
+
+/// <summary>Result of a live tracking lookup against Shiprocket's track-by-AWB API.
+/// CurrentStatus is Shiprocket's own raw status string, verbatim - the caller is responsible
+/// for mapping it onto our coarse order pipeline (see ShiprocketService.MapOrderPipelineStatus),
+/// this record just reports what Shiprocket said.</summary>
+public record ShiprocketTrackingResult(
+    string? CurrentStatus,
+    string? CourierName,
+    List<ShiprocketTrackingActivity> Activities);
+
 /// <summary>
 /// Talks to Shiprocket's API (https://apiv2.shiprocket.in/v1/external) to turn a paid,
 /// packed order into an actual shipment: creates the order on their side, auto-assigns a
@@ -58,6 +73,14 @@ public interface IShiprocketService
     /// Read-only; doesn't create or touch any order.
     /// </summary>
     Task<PincodeServiceabilityResult> CheckServiceabilityAsync(string deliveryPincode);
+
+    /// <summary>
+    /// Pulls Shiprocket's current live status for a shipment by its AWB code - used by the
+    /// admin Shipments page's manual "Refresh" button, as a fallback for whenever the webhook
+    /// (WebhooksController) might have missed an event, or just to check right now without
+    /// waiting for one. Read-only; doesn't create or touch anything on Shiprocket's side.
+    /// </summary>
+    Task<ShiprocketTrackingResult> TrackShipmentAsync(string awbCode);
 }
 
 public class ShiprocketService : IShiprocketService
@@ -417,6 +440,55 @@ public class ShiprocketService : IShiprocketService
         return new PincodeServiceabilityResult(true, cheapest.EstimatedDeliveryDays, codAvailable);
     }
 
+    public async Task<ShiprocketTrackingResult> TrackShipmentAsync(string awbCode)
+    {
+        // Same reasoning as CheckServiceabilityAsync - this is a plain read-only lookup, so
+        // Shiprocket:TestMode is deliberately ignored here too. A fake "everything is fine"
+        // status would defeat the point of a manual refresh button.
+        var token = await GetTokenAsync();
+        _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        var response = await _http.GetAsync($"courier/track/awb/{awbCode}");
+        var body = await response.Content.ReadAsStringAsync();
+        if (!response.IsSuccessStatusCode)
+            throw new InvalidOperationException($"Shiprocket tracking lookup failed ({(int)response.StatusCode}): {body}");
+
+        var parsed = JsonSerializer.Deserialize<ShiprocketTrackingResponse>(body, JsonOpts);
+        var data = parsed?.TrackingData;
+        if (data is null)
+            throw new InvalidOperationException($"Could not parse Shiprocket's tracking response: {body}");
+
+        // shipment_track usually has one entry (per AWB); current_status/courier_name live there.
+        // shipment_track_activities is the scan-by-scan history, oldest-first per Shiprocket's
+        // own ordering - passed through as-is for the admin-facing timeline.
+        var track = data.ShipmentTrack?.FirstOrDefault();
+        var activities = (data.ShipmentTrackActivities ?? new())
+            .Select(a => new ShiprocketTrackingActivity(a.Date, a.Status ?? a.Activity, a.Location))
+            .ToList();
+
+        return new ShiprocketTrackingResult(track?.CurrentStatus, track?.CourierName, activities);
+    }
+
+    /// <summary>
+    /// Shiprocket's own status strings -> our coarse order pipeline (PACKED/SHIPPED/DELIVERED/
+    /// CANCELLED/RETURNED). Shared by the webhook (WebhooksController, fired automatically on
+    /// every Shiprocket event) and the admin Shipments page's manual refresh
+    /// (AdminShipmentsController), so the two can never silently drift apart on what counts as
+    /// "shipped" vs. "delivered". Anything not listed here (AWB ASSIGNED, PICKUP SCHEDULED,
+    /// PICKUP GENERATED, ...) returns null - those happen before the order has actually left
+    /// the warehouse and don't move our coarse status, though they're still worth showing as
+    /// Shiprocket's own raw status (Order.ShiprocketStatus) even when this returns null.
+    /// </summary>
+    public static string? MapOrderPipelineStatus(string shiprocketStatus)
+    {
+        var s = shiprocketStatus.Trim().ToUpperInvariant();
+        if (s.Contains("DELIVERED") && !s.Contains("RTO")) return "DELIVERED";
+        if (s is "PICKED UP" or "SHIPPED" or "IN TRANSIT" or "OUT FOR DELIVERY") return "SHIPPED";
+        if (s.Contains("CANCEL")) return "CANCELLED";
+        if (s.Contains("RTO") || s.Contains("RETURN")) return "RETURNED";
+        return null;
+    }
+
     private record ShiprocketPickupAddress(
         string ContactName, string Address, string? Address2, string City, string State,
         string Country, string Pincode, string? Email, string? Phone);
@@ -521,5 +593,32 @@ public class ShiprocketService : IShiprocketService
         [JsonPropertyName("pin_code")] public string? Pincode { get; set; }
         [JsonPropertyName("email")] public string? Email { get; set; }
         [JsonPropertyName("phone")] public string? Phone { get; set; }
+    }
+
+    // Shiprocket's track-by-AWB response. Read defensively (nullable all the way down) since
+    // this is a looser, less-documented shape than the create/awb-assign responses above -
+    // courier integrations vary in exactly which of these fields they populate.
+    private class ShiprocketTrackingResponse
+    {
+        [JsonPropertyName("tracking_data")] public ShiprocketTrackingData? TrackingData { get; set; }
+    }
+    private class ShiprocketTrackingData
+    {
+        [JsonPropertyName("shipment_track")] public List<ShiprocketTrackEntry>? ShipmentTrack { get; set; }
+        [JsonPropertyName("shipment_track_activities")] public List<ShiprocketTrackActivityEntry>? ShipmentTrackActivities { get; set; }
+    }
+    private class ShiprocketTrackEntry
+    {
+        [JsonPropertyName("current_status")] public string? CurrentStatus { get; set; }
+        [JsonPropertyName("courier_name")] public string? CourierName { get; set; }
+    }
+    private class ShiprocketTrackActivityEntry
+    {
+        [JsonPropertyName("date")] public string? Date { get; set; }
+        [JsonPropertyName("status")] public string? Status { get; set; }
+        // Some courier integrations send the scan description as "activity" rather than
+        // "status" - TrackShipmentAsync falls back to this when Status is empty.
+        [JsonPropertyName("activity")] public string? Activity { get; set; }
+        [JsonPropertyName("location")] public string? Location { get; set; }
     }
 }

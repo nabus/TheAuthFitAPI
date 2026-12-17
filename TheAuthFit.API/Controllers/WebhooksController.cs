@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using TheAuthFit.API.Data;
+using TheAuthFit.API.Services;
 
 namespace TheAuthFit.API.Controllers;
 
@@ -49,13 +50,21 @@ public class WebhooksController : ControllerBase
         var order = await _db.Orders.FirstOrDefaultAsync(o => o.OrderNumber == ourOrderNumber);
         if (order is null) return Ok(); // unknown order - ack and move on, nothing to update
 
-        var mappedStatus = MapStatus(currentStatus);
-        if (mappedStatus is null) return Ok(); // a status we don't track a transition for (e.g. "AWB ASSIGNED")
-
         if (!string.IsNullOrWhiteSpace(awbCode)) order.TrackingNumber = awbCode;
         if (!string.IsNullOrWhiteSpace(courierName)) order.CourierName = courierName;
 
-        if (order.Status != mappedStatus && order.Status is not ("CANCELLED" or "RETURNED" or "DELIVERED"))
+        // Always keep Shiprocket's own raw status + "last checked" timestamp current, even for
+        // an event that doesn't move our coarse pipeline forward (e.g. "AWB ASSIGNED", "PICKUP
+        // SCHEDULED") - this is what the admin Shipments page shows, and it shouldn't silently
+        // stall just because the coarse Status below has nothing new to do.
+        order.ShiprocketStatus = currentStatus;
+        order.ShiprocketStatusUpdatedAt = DateTime.UtcNow;
+
+        // Shared with the admin Shipments page's manual "Refresh" button (AdminShipmentsController)
+        // so the two can never disagree on what a given Shiprocket status means for our pipeline.
+        var mappedStatus = ShiprocketService.MapOrderPipelineStatus(currentStatus);
+
+        if (mappedStatus != null && order.Status != mappedStatus && order.Status is not ("CANCELLED" or "RETURNED" or "DELIVERED"))
         {
             order.Status = mappedStatus;
             if (mappedStatus == "SHIPPED") order.ShippedAt ??= DateTime.UtcNow;
@@ -75,24 +84,11 @@ public class WebhooksController : ControllerBase
                 var referralOrder = await _db.ReferralOrders.FirstOrDefaultAsync(r => r.OrderId == order.Id);
                 if (referralOrder != null) referralOrder.Status = "CANCELLED";
             }
-
-            await _db.SaveChangesAsync();
         }
 
-        return Ok();
-    }
+        await _db.SaveChangesAsync();
 
-    /// <summary>Shiprocket's own status strings -> our order pipeline. Anything not listed
-    /// here (AWB ASSIGNED, PICKUP SCHEDULED, PICKUP GENERATED, ...) is left alone - those
-    /// happen before the order has actually left the warehouse and don't move our status.</summary>
-    private static string? MapStatus(string shiprocketStatus)
-    {
-        var s = shiprocketStatus.Trim().ToUpperInvariant();
-        if (s.Contains("DELIVERED") && !s.Contains("RTO")) return "DELIVERED";
-        if (s is "PICKED UP" or "SHIPPED" or "IN TRANSIT" or "OUT FOR DELIVERY") return "SHIPPED";
-        if (s.Contains("CANCEL")) return "CANCELLED";
-        if (s.Contains("RTO") || s.Contains("RETURN")) return "RETURNED";
-        return null;
+        return Ok();
     }
 
     private static string? ReadString(JsonElement root, string propertyName)

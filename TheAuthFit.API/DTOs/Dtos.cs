@@ -382,3 +382,33 @@ public record AdminFeatureFlagListItemDto(Guid Id, string Key, string? Descripti
 public record AdminSaveFeatureFlagRequest(string Key, string? Description, bool Enabled, string Variants, string Weights);
 public record FeatureFlagVariantStatDto(string Variant, int Assignments, int Exposures, int Conversions, double ConversionRate);
 public record AdminFeatureFlagStatsDto(Guid Id, string Key, List<FeatureFlagVariantStatDto> Variants);
+
+// ---------- Admin Shipments (Shiprocket order/shipment status) ----------
+/// <summary>One row of the admin Shipments list - the forward-shipment counterpart to
+/// AdminReturnRequestDto's reverse-pickup fields. ShiprocketStatus is Shiprocket's own raw
+/// status text (verbatim, e.g. "OUT FOR DELIVERY"); Status is our own coarse pipeline value
+/// (PACKED/SHIPPED/DELIVERED/...) - shown side by side since they don't always say the same
+/// thing (e.g. Status can still read PACKED while ShiprocketStatus already says "IN TRANSIT",
+/// if that particular raw status doesn't map onto our coarse pipeline).</summary>
+public record AdminShipmentDto(Guid Id, string OrderNumber, string CustomerName, string CustomerPhone,
+    string Status, string? ShiprocketStatus, DateTime? ShiprocketStatusUpdatedAt,
+    string? ShiprocketOrderId, string? ShiprocketShipmentId, string? CourierName,
+    string? TrackingNumber, string? TrackingUrl, DateTime PlacedAt, DateTime? ShippedAt, DateTime? DeliveredAt);
+
+public record AdminShipmentStatusHistoryEntryDto(string Status, string? Note, DateTime CreatedAt);
+
+/// <summary>Full detail behind one shipment row, including its status-history timeline -
+/// already recorded in OrderStatusHistory for every coarse-status transition (admin-driven,
+/// webhook-driven, or from a manual refresh), just not previously surfaced anywhere.</summary>
+public record AdminShipmentDetailDto(Guid Id, string OrderNumber, string Status, string? ShiprocketStatus,
+    DateTime? ShiprocketStatusUpdatedAt, string? ShiprocketOrderId, string? ShiprocketShipmentId,
+    string? CourierName, string? TrackingNumber, string? TrackingUrl,
+    List<AdminShipmentStatusHistoryEntryDto> History);
+
+/// <summary>One scan-event entry from Shiprocket's own live tracking response - distinct from
+/// AdminShipmentStatusHistoryEntryDto above, which is our own saved history (only one entry per
+/// coarse-status change); this is Shiprocket's full raw activity log, fetched live and not
+/// persisted, shown only in the "Refresh" result itself.</summary>
+public record AdminShipmentTrackingActivityDto(string? Date, string? Status, string? Location);
+public record AdminShipmentRefreshResultDto(string? ShiprocketStatus, string Status,
+    List<AdminShipmentTrackingActivityDto> Activities);

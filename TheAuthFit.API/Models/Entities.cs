@@ -279,6 +279,16 @@ public class Order
     /// <summary>Shiprocket's shipment id, used for the AWB-assign and pickup-generation calls
     /// that happen right after the order is created there.</summary>
     public string? ShiprocketShipmentId { get; set; }
+    /// <summary>Shiprocket's own last-reported status string, verbatim (e.g. "OUT FOR DELIVERY",
+    /// "RTO INITIATED", "AWB ASSIGNED") - unlike Status above, which only moves through our own
+    /// coarse pipeline (PACKED/SHIPPED/DELIVERED/CANCELLED/RETURNED), this is never collapsed or
+    /// discarded, so the admin Shipments page can show Shiprocket's own wording even for events
+    /// that don't move the coarse pipeline forward. Set by both the Shiprocket webhook
+    /// (WebhooksController) and the manual "refresh" button (AdminShipmentsController).</summary>
+    public string? ShiprocketStatus { get; set; }
+    /// <summary>When ShiprocketStatus was last updated - from a webhook event or a manual
+    /// refresh - so the admin UI can show "last checked" alongside the status itself.</summary>
+    public DateTime? ShiprocketStatusUpdatedAt { get; set; }
     /// <summary>The referral code entered/prefilled at checkout, if any (uppercased). Carried
     /// from Checkout through to VerifyPayment, where the commission row actually gets created
     /// (only once payment succeeds) - see ReferralOrder.</summary>
